@@ -10,6 +10,7 @@ body:
     attributes:
       label: 运行方式
       options:
+        - 安卓 APK
         - 本地运行
         - GitHub Codespaces
         - GitHub Actions

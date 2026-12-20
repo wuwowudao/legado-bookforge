@@ -2,7 +2,7 @@
 
 把公开书目页批量转换成**阅读（Legado）3.0** 书源，按内容自动分类。已有书源可以直接导入检验。遇到失效的 HTML 选择器，工具会尝试修复，复检通过后才写入结果。
 
-**[下载最新版本](https://github.com/wuwowudao/legado-bookforge/releases/latest)** · [打开已有 Codespace](https://github.com/codespaces) · [运行批处理](https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml) · [反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new/choose)
+**[安卓 APK 下载](https://github.com/wuwowudao/legado-bookforge/releases/download/v0.2.0/legado-bookforge-0.2.0.apk)** · [安卓使用说明](docs/Android.md) · **[下载最新版本](https://github.com/wuwowudao/legado-bookforge/releases/latest)** · [打开已有 Codespace](https://github.com/codespaces) · [运行批处理](https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml) · [反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new/choose)
 
 ![书源工坊制作界面。左侧可导入网站列表，右侧可按分组查看结果、送检和导出。](docs/make.png)
 
@@ -10,11 +10,12 @@
 
 | 使用方式 | 适合的场景 | 入口 |
 | --- | --- | --- |
+| 安卓应用 | 在手机上独立制作、检验和导出，无需服务器 | [下载 APK](https://github.com/wuwowudao/legado-bookforge/releases/latest) · [安卓使用说明](docs/Android.md) |
 | 本地运行 | 在自己的电脑上处理文件，使用完整网页 | [下载项目包](https://github.com/wuwowudao/legado-bookforge/releases/latest) · [启动说明](#本地运行) |
 | GitHub Codespaces | 在浏览器里制作、修改、检验和导出书源 | [创建环境](https://codespaces.new/wuwowudao/legado-bookforge?ref=main) · [已有环境](https://github.com/codespaces) |
 | GitHub Actions | 按批次运行，完成后下载 JSON 和报告 | [选择任务](https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml) · [输入格式](inputs/README.md) |
 
-**第一次试用**　打开网页，点击「填入示例」和「开始制作」，再点「加入检验」。示例使用古诗文网的发现入口，请选择「仅检验发现」，再点「开始检验」。通过后可以导出 JSON，在阅读的书源管理中本地导入。
+**第一次试用**　打开应用或网页，点击「填入示例」和「开始制作」，再点「加入检验」。示例使用古诗文网的发现入口，请选择「仅检验发现」，再点「开始检验」。通过后可以导出 JSON，在阅读的书源管理中本地导入。
 
 **已有 JSON**　直接打开「书源检验」，选择文件或粘贴 JSON。点击「仅预检规则」可先查看哪些规则能执行。预检不访问目标网站，只有联网检验通过或修复后复检成功的书源才会进入通过列表。
 

@@ -7,6 +7,14 @@ on:
         description: 已有版本草稿的标签，如 v0.1.0。草稿的目标须为 main 分支上的完整提交 SHA
         required: true
         type: string
+      apk_commit:
+        description: 可选，临时分支中仅含 bookforge.apk 的完整提交 SHA
+        required: false
+        type: string
+      apk_sha256:
+        description: 可选，已签名 APK 的 SHA-256，必须与 apk_commit 一起填写
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -18,6 +26,8 @@ jobs:
     timeout-minutes: 5
     env:
       TAG: ${{ inputs.tag }}
+      APK_COMMIT: ${{ inputs.apk_commit }}
+      APK_SHA: ${{ inputs.apk_sha256 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -33,6 +43,22 @@ jobs:
           [[ "$target" =~ ^[a-f0-9]{40}$ ]] || exit 1
           git merge-base --is-ancestor "$target" HEAD
           echo "TARGET=$target" >> "$GITHUB_ENV"
+      - name: 核验可选的安卓安装包
+        if: inputs.apk_commit != '' || inputs.apk_sha256 != ''
+        run: |
+          set -euo pipefail
+          [[ "$APK_COMMIT" =~ ^[a-f0-9]{40}$ && "$APK_SHA" =~ ^[a-f0-9]{64}$ ]]
+          test "$(git ls-tree -r --name-only "$APK_COMMIT")" = "bookforge.apk"
+          apk="legado-bookforge-${TAG#v}.apk"
+          git show "$APK_COMMIT:bookforge.apk" > "$apk"
+          echo "$APK_SHA  $apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 23d31d3d57bfce771788b42c6d1af760c4e323b9d0ad5bb4a6f3d92341c2f497' signature.txt
+          "$tools/aapt" dump badging "$apk" > badging.txt
+          grep -F "package: name='io.github.wuwowudao.bookforge'" badging.txt
+          grep -F "versionName='${TAG#v}'" badging.txt
+          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
       - name: 归档代码并计算 SHA-256
         run: |
           set -euo pipefail
@@ -45,6 +71,7 @@ jobs:
           git archive --format=zip --prefix="$name/" -o "$name.zip" "$TARGET"
           unzip -tq "$name.zip"
           sha256sum "$name.zip" > SHA256SUMS.txt
+          if [[ -n "$APK_COMMIT" ]]; then sha256sum "$name.apk" >> SHA256SUMS.txt; fi
           sha256sum --check SHA256SUMS.txt
           echo "提交 $TARGET" >> "$GITHUB_STEP_SUMMARY"
           cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
@@ -54,4 +81,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh release view "$TAG" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')" = "$TARGET"
-          gh release upload "$TAG" "legado-bookforge-${TAG#v}.zip" SHA256SUMS.txt
+          files=("legado-bookforge-${TAG#v}.zip" SHA256SUMS.txt)
+          if [[ -n "$APK_COMMIT" ]]; then files+=("legado-bookforge-${TAG#v}.apk"); fi
+          gh release upload "$TAG" "${files[@]}"
