@@ -1,0 +1,57 @@
+name: 打包版本草稿
+run-name: 打包书源工坊 ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已有版本草稿的标签，如 v0.1.0。草稿的目标须为 main 分支上的完整提交 SHA
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 核对版本草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          target=$(gh release view "$TAG" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')
+          [[ "$target" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          git merge-base --is-ancestor "$target" HEAD
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+      - name: 归档代码并计算 SHA-256
+        run: |
+          set -euo pipefail
+          name="legado-bookforge-${TAG#v}"
+          git ls-tree -r --name-only "$TARGET" -- inputs previous exports > input-files.txt
+          if grep -qvx 'inputs/README.md' input-files.txt; then
+            echo '提交中包含批处理数据。请移除这些文件后再打包。'
+            exit 1
+          fi
+          git archive --format=zip --prefix="$name/" -o "$name.zip" "$TARGET"
+          unzip -tq "$name.zip"
+          sha256sum "$name.zip" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          echo "提交 $TARGET" >> "$GITHUB_STEP_SUMMARY"
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: 添加附件并保留草稿状态
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')" = "$TARGET"
+          gh release upload "$TAG" "legado-bookforge-${TAG#v}.zip" SHA256SUMS.txt
