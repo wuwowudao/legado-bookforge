@@ -1,8 +1,48 @@
-# 书源工坊
+# 书源工坊 · Legado Bookforge
 
-为阅读（Legado）3.0 生成 CSS 书源。可批量导入网址、分阶段抽检、自动尝试备用选择器、手工改规则、复检、自动分类、按分组导出 JSON。前端无外部资源依赖。
+把公开书目页批量转换成**阅读（Legado）3.0** 书源，按内容自动分类。已有书源可以直接导入检验。遇到失效的 HTML 选择器，工具会尝试修复，复检通过后才写入结果。
 
-[在 GitHub Codespaces 启动](https://codespaces.new/wuwowudao/legado-bookforge?ref=main) · [打开已有环境](https://github.com/codespaces) · [查看自动测试](https://github.com/wuwowudao/legado-bookforge/actions/workflows/check.yml)
+**[下载最新版本](https://github.com/wuwowudao/legado-bookforge/releases/latest)** · [打开已有 Codespace](https://github.com/codespaces) · [运行批处理](https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml) · [反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new/choose)
+
+![书源工坊制作界面。左侧可导入网站列表，右侧可按分组查看结果、送检和导出。](docs/make.png)
+
+## 如何开始
+
+| 使用方式 | 适合的场景 | 入口 |
+| --- | --- | --- |
+| 本地运行 | 在自己的电脑上处理文件，使用完整网页 | [下载项目包](https://github.com/wuwowudao/legado-bookforge/releases/latest) · [启动说明](#本地运行) |
+| GitHub Codespaces | 在浏览器里制作、修改、检验和导出书源 | [创建环境](https://codespaces.new/wuwowudao/legado-bookforge?ref=main) · [已有环境](https://github.com/codespaces) |
+| GitHub Actions | 按批次运行，完成后下载 JSON 和报告 | [选择任务](https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml) · [输入格式](inputs/README.md) |
+
+**第一次试用**　打开网页，点击「填入示例」和「开始制作」，再点「加入检验」。示例使用古诗文网的发现入口，请选择「仅检验发现」，再点「开始检验」。通过后可以导出 JSON，在阅读的书源管理中本地导入。
+
+**已有 JSON**　直接打开「书源检验」，选择文件或粘贴 JSON。点击「仅预检规则」可先查看哪些规则能执行。预检不访问目标网站，只有联网检验通过或修复后复检成功的书源才会进入通过列表。
+
+> [!IMPORTANT]
+> 服务没有账号登录功能。请让本地服务仅监听本机，在 Codespaces 中将 3000 端口保持为 **Private**。请勿将含 Cookie、密码或令牌的文件上传到仓库、任务表单或问题区。
+
+## 本地运行
+
+下载最新版本中的 `legado-bookforge-版本号.zip`，完整解压。建议安装 [Python 3.12](https://www.python.org/downloads/)。
+
+- **Windows**　双击解压目录中的 `start.cmd`，或在该目录运行 `py -3 start.py`。
+- **macOS / Linux**　在解压目录打开终端，运行 `python3 start.py`。
+
+首次运行会创建 `.venv` 并联网安装依赖。启动后访问 [http://127.0.0.1:3000](http://127.0.0.1:3000)，保持终端开启，按 Ctrl+C 停止。如果 3000 端口已占用，可运行 `python3 start.py --port 8080`，按提示打开新地址。依赖安装中断时，可先执行 `python3 start.py --setup` 再启动。Windows 请将 `python3` 替换为 `py -3`。
+
+<details>
+<summary>手动安装与离线测试</summary>
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest discover -v
+.venv/bin/python app.py
+```
+
+Windows 将第一行的 `python3` 换成 `py -3`，其余命令中的 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。
+
+</details>
 
 ## 在 GitHub 直接批处理
 
@@ -23,11 +63,11 @@
 
 批处理默认「按已有入口」，仅有发现入口的书源会跳过搜索。若要严格按阅读默认设置执行，请选择「阅读默认」。预检不访问目标网站。制作、联网检验和修复会从 GitHub 运行环境访问网站，最多同时处理三条。单次任务上限 45 分钟，建议大文件先预检，再按范围分批，例如 `1-100`。运行占用 GitHub Actions 额度，超出免费额度可能产生费用。
 
-请勿输入令牌或含登录凭据的 JSON。提交的输入文件会留在 Git 历史中。详见[输入文件说明](inputs/README.md)。
+提交的输入文件会留在 Git 历史中。详见[输入文件说明](inputs/README.md)。
 
 ## 在 GitHub Codespaces 使用完整网页
 
-1. 点击上面的「在 GitHub Codespaces 启动」，选择 `main` 和最小可用机型，点击 **Create codespace**。已经创建过的环境可以从「打开已有环境」恢复。
+1. 点击[创建环境](https://codespaces.new/wuwowudao/legado-bookforge?ref=main)，选择 `main` 和最小可用机型，点击 **Create codespace**。已经创建过的环境可以从[已有环境](https://github.com/codespaces)恢复。
 2. 首次运行会自动安装 Python 依赖，之后每次恢复环境都会启动服务。看到端口通知时点击 **Open in Browser**。也可在底部 **Ports（端口）** 面板找到 `3000`，保持 **Private（私有）**，点击地球图标打开。
 3. 在「制作书源」填入网址，或打开「书源检验」导入 JSON。可用仓库中的 [示例文件](example-compat.json) 试用，导入后点「仅检验发现」再点「开始检验」。
 4. 用完后在 [Codespaces 管理页](https://github.com/codespaces) 选择 **Stop codespace** 停止计算。Codespaces 消耗账号的计算与存储额度，超出免费额度可能产生费用。删除环境前请导出结果。数据保存在当前浏览器对应的站点内，换环境、换浏览器后不会自动同步。
@@ -44,18 +84,6 @@ python .devcontainer/smoke.py
 ```
 
 启动脚本会检测现有服务，不会重复启动。启动日志位于 `.venv/bookforge.log`。如果安装依赖或容器配置发生变化，可以在命令面板执行 **Codespaces: Rebuild Container**。每次推送到 `main` 时，GitHub Actions 会运行离线测试，并检查网页、启动脚本和预检接口。测试不会批量访问书源网站。
-
-## 本地运行
-
-建议 Python 3.12。解压后在项目目录依次执行以下命令。
-
-```sh
-python -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python app.py
-```
-
-Windows 将后两行的 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。浏览器访问 http://127.0.0.1:3000 。按 Ctrl+C 停止。运行 `.venv/bin/python -m unittest -v` 可执行离线测试。
 
 ## 制作书源
 
@@ -84,3 +112,9 @@ Windows 将后两行的 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。�
 制作页通过公开 GET 网页推断静态规则。独立检验支持公开 GET、同站搜索 POST、CSS、XPath、JSONPath、常见正则、组合、变量和部分隔离 JavaScript 计算。单次检验或批量预检的 HTTP 请求体上限为 1 MB。JSON 文件在浏览器解析后按需提交。自动修复适用于部分 HTML 选择器。未支持的安卓脚本接口、鉴权和 WebView 规则需在兼容的阅读客户端复核。检验通过只能说明本次取样成功，不能保证脚本安全或全书可读。
 
 服务默认只监听本机，无用户认证。请勿直接部署到公网。仅允许 HTTP(S) 常用端口，限制重定向、单页大小、请求数与耗时。使用代理时请确保代理执行内网隔离。遵守目标站点的使用条款和访问限制。
+
+## 项目维护
+
+[版本记录](CHANGELOG.md) · [自动测试](https://github.com/wuwowudao/legado-bookforge/actions/workflows/check.yml) · [提交问题](https://github.com/wuwowudao/legado-bookforge/issues/new?template=problem.yml) · [功能建议](https://github.com/wuwowudao/legado-bookforge/issues/new?template=feature.yml)
+
+报告兼容问题时，请提供使用版本、所选入口、出错步骤和去掉敏感内容的最小规则片段。如需对照客户端，请附上阅读版本及其校验设置。

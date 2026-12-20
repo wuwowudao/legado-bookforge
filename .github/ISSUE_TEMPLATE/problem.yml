@@ -1,0 +1,37 @@
+name: 提交问题
+description: 报告启动故障、书源制作失败或与阅读客户端结果不一致的情况。
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: 请删去 Cookie、密码、令牌、账号和私有网址。请勿上传整份个人书源库。
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 运行方式
+      options:
+        - 本地运行
+        - GitHub Codespaces
+        - GitHub Actions
+        - 阅读客户端复检
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本和设备
+      placeholder: 例如 v0.1.0，Windows 11，Python 3.12
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重现步骤
+      description: 请写明使用的入口、勾选项和出错环节。遇到规则兼容问题时，可附一小段去掉敏感信息的规则。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果和实际结果
+      description: 可以粘贴错误提示。若与阅读客户端结果不同，请附上客户端版本和校验设置。
+    validations:
+      required: true

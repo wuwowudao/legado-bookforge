@@ -21,9 +21,7 @@ jobs:
           python-version: "3.12"
       - name: Install and test
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install -r requirements.txt
-          .venv/bin/python -m pip check
+          python start.py --setup
           .venv/bin/python -m unittest discover -v
           node --check static/main.js
       - name: Verify Codespaces startup and offline preflight
