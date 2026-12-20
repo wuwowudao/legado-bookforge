@@ -26,3 +26,4 @@ reports/
 !/example.json
 !/example-compat.json
 !/.devcontainer/devcontainer.json
+previous/

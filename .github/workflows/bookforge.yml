@@ -1,0 +1,80 @@
+name: 书源工坊
+run-name: 书源工坊 · ${{ inputs.task }} · ${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: 任务
+        type: choice
+        options:
+          - 仅预检规则
+          - 制作书源
+          - 联网检验
+          - 修复并复检
+        default: 仅预检规则
+        required: true
+      source:
+        description: 制作时填网址（空格分隔）或 TXT 文件名，检验时填 JSON 文件名。留空用示例
+        type: string
+      from_run:
+        description: 接续上次任务时填其数字 ID，并留空上一栏
+        type: string
+      scope:
+        description: 检验入口。阅读默认要求搜索地址，按已有入口可兼容纯发现书源
+        type: choice
+        options:
+          - 按已有入口
+          - 阅读默认
+          - 仅搜索
+          - 仅发现
+        default: 按已有入口
+        required: true
+      keyword:
+        description: 关键词。制作时留空生成发现书源，检验时留空按阅读规则取词
+        type: string
+      selection:
+        description: 条目范围，例如 1-100，留空处理全部
+        type: string
+      timeout:
+        description: 单源检验超时秒数
+        type: number
+        default: 180
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 安装书源解析器
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements.txt
+      - name: 读取同一仓库的上次任务
+        if: inputs.from_run != ''
+        uses: actions/download-artifact@v5
+        with:
+          name: bookforge-result
+          path: previous
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.from_run }}
+      - name: 处理书源
+        run: .venv/bin/python batch.py
+      - name: 保存结果和报告
+        uses: actions/upload-artifact@v4
+        with:
+          name: bookforge-result
+          path: exports/
+          if-no-files-found: error
+          retention-days: 7

@@ -4,7 +4,28 @@
 
 [在 GitHub Codespaces 启动](https://codespaces.new/wuwowudao/legado-bookforge?ref=main) · [打开已有环境](https://github.com/codespaces) · [查看自动测试](https://github.com/wuwowudao/legado-bookforge/actions/workflows/check.yml)
 
-## 在 GitHub 上运行
+## 在 GitHub 直接批处理
+
+[打开书源工坊任务](https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml) · [上传自己的输入文件](https://github.com/wuwowudao/legado-bookforge/upload/main/inputs)
+
+这个入口只需要 GitHub Actions，无需创建 Codespace。点击 **Run workflow**，选择 `main`。第一次可保持默认值，试用「仅预检规则」。要测试完整流程，选择「制作书源」并将网址留空，系统会使用古诗文网示例。
+
+| 任务 | 输入 | 下载包中的主要文件 |
+| --- | --- | --- |
+| 制作书源 | 空格分隔的网址，或 `inputs` 中的 TXT 文件名 | `drafts.json` 已分类的待检草稿 |
+| 仅预检规则 | 书源 JSON 文件名，或制作任务 ID | `pending.json` 可进入联网检验的记录 |
+| 联网检验 | 书源 JSON 文件名、制作或预检任务 ID | `passed.json` 通过项和 `failed.json` 失败项 |
+| 修复并复检 | 书源 JSON 文件名或联网检验任务 ID | `passed.json` 通过及修复成功项和 `failed.json` 仍失败项 |
+
+在运行详情的 **Summary** 查看数量和任务 ID。在 **Artifacts** 下载 `bookforge-result`，其中 `report.json` 记录每条的检查过程，`summary.json` 记录汇总结果。没有对应条目时省略该分类文件。运行成功表示批处理完成，实际通过数见汇总。需阅读客户端复核的书源另存为 `device.json`，可包含只有部分入口受支持的待检项。
+
+要接着检验生成的草稿，重新点击 **Run workflow**，选择「联网检验」，填入刚才的数字任务 ID，网址和文件名一栏留空。下一轮选择「修复并复检」并填入检验任务 ID，即可只处理失败项。多个批次的通过文件分别保存。上次结果保留 7 天，到期前请下载。
+
+批处理默认「按已有入口」，仅有发现入口的书源会跳过搜索。若要严格按阅读默认设置执行，请选择「阅读默认」。预检不访问目标网站。制作、联网检验和修复会从 GitHub 运行环境访问网站，最多同时处理三条。单次任务上限 45 分钟，建议大文件先预检，再按范围分批，例如 `1-100`。运行占用 GitHub Actions 额度，超出免费额度可能产生费用。
+
+请勿输入令牌或含登录凭据的 JSON。提交的输入文件会留在 Git 历史中。详见[输入文件说明](inputs/README.md)。
+
+## 在 GitHub Codespaces 使用完整网页
 
 1. 点击上面的「在 GitHub Codespaces 启动」，选择 `main` 和最小可用机型，点击 **Create codespace**。已经创建过的环境可以从「打开已有环境」恢复。
 2. 首次运行会自动安装 Python 依赖，之后每次恢复环境都会启动服务。看到端口通知时点击 **Open in Browser**。也可在底部 **Ports（端口）** 面板找到 `3000`，保持 **Private（私有）**，点击地球图标打开。
