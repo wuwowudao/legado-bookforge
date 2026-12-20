@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>书源工坊 · 阅读客户端复检</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f5f7f4;
+        color: #1e3432;
+        font:
+          15px/1.65 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 780px;
+        margin: 4vh auto;
+        padding: 20px;
+      }
+      h1 {
+        font-size: 26px;
+        margin: 4px 0;
+      }
+      header {
+        color: #117364;
+        font-weight: 650;
+      }
+      section {
+        background: white;
+        border: 1px solid #dce5e1;
+        border-radius: 18px;
+        padding: 22px;
+        margin: 18px 0;
+      }
+      p {
+        margin: 6px 0 14px;
+        color: #506961;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 9px 12px;
+        border: 1px solid #cad9d3;
+        border-radius: 8px;
+        color: inherit;
+        background: white;
+      }
+      input:not([type="checkbox"]) {
+        display: block;
+        width: 100%;
+        margin: 4px 0 12px;
+      }
+      input[type="checkbox"] {
+        accent-color: #117364;
+      }
+      label {
+        font-weight: 550;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.46;
+        cursor: default;
+      }
+      #start {
+        color: white;
+        background: #117364;
+        border-color: #117364;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin: 15px 0 0;
+      }
+      #msg {
+        overflow-wrap: anywhere;
+        color: #126f60;
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 42vh;
+        overflow: auto;
+        font: 13px/1.8 system-ui;
+      }
+      small {
+        display: block;
+        color: #667f76;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>书源工坊　/　本地工具</header>
+      <h1>阅读客户端复检</h1>
+      <p>
+        让手机上的阅读执行需要
+        WebView、登录或安卓接口的规则。请仅复检你信任的书源。
+      </p>
+      <section>
+        <p>
+          在支持书源校验接口的 LegadoTeam 版阅读中，先确认这些书源已保存，再开启
+          Web
+          服务并配置访问令牌。复检按手机上的校验设置执行，会更新阅读中的校验状态和耗时。
+        </p>
+        <label
+          >待复检书源 JSON<input
+            id="file"
+            type="file"
+            accept=".json,application/json"
+        /></label>
+        <label
+          >阅读 Web 服务地址<input
+            id="host"
+            type="url"
+            placeholder="http://192.168.1.8:1122"
+            autocomplete="off"
+        /></label>
+        <label
+          >Web 书源访问令牌<input
+            id="token"
+            type="password"
+            autocomplete="off"
+            placeholder="仅用于本次连接"
+        /></label>
+        <label>关键词<input id="key" value="我的" maxlength="80" /></label>
+        <small
+          >在同一台设备可用 127.0.0.1。局域网 HTTP
+          是明文连接，仅在可信网络使用。令牌不会保存在文件或浏览器存储中。</small
+        >
+        <div class="actions">
+          <button id="match">核对手机书源</button
+          ><button id="start" disabled>开始客户端复检</button
+          ><button id="stop" disabled>停止</button>
+        </div>
+      </section>
+      <section>
+        <strong id="msg" aria-live="polite">等待读取文件</strong>
+        <pre id="log"></pre>
+        <div class="actions">
+          <button id="results" disabled>导出复检回执</button
+          ><button id="passed" disabled>导出已通过书源</button>
+        </div>
+      </section>
+      <small
+        >本页直接连接你填写的阅读服务，不上传到工坊。仅核对已存在的同版本书源，不新增、覆盖或删除手机书源。若提示无法连接，请检查同一局域网、浏览器本地网络权限、令牌和客户端版本。旧版阅读可在书源管理中手动校验。</small
+      >
+    </main>
+    <script>
+      "use strict";
+      const el = (id) => document.getElementById(id);
+      const say = (s) => (el("msg").textContent = s);
+      const log = (s) => (el("log").textContent += s + "\n");
+      const statuses = {
+        PASSED: "通过",
+        FAILED: "未通过",
+        UNCHECKABLE: "客户端无法校验",
+      };
+      let ready = [],
+        finished = [],
+        session = null,
+        stopping = false,
+        busy = false;
+      const inputs = ["file", "host", "key", "token"];
+      function lock(on) {
+        busy = on;
+        for (const id of [...inputs, "match"]) el(id).disabled = on;
+        el("start").disabled = on || !ready.length;
+        el("stop").disabled = !session || stopping;
+        el("results").disabled = on || !finished.length;
+        el("passed").disabled =
+          on || !finished.some((r) => r.status === "PASSED");
+      }
+      function reset() {
+        ready = [];
+        finished = [];
+        el("log").textContent = "";
+        lock(false);
+        say("请核对手机书源");
+      }
+      for (const id of inputs) el(id).oninput = reset;
+      function origin() {
+        let u;
+        try {
+          u = new URL(el("host").value.trim());
+        } catch {
+          throw Error("请填写阅读 Web 服务完整地址");
+        }
+        if (
+          !/^https?:$/.test(u.protocol) ||
+          u.username ||
+          u.password ||
+          u.pathname !== "/" ||
+          u.search ||
+          u.hash ||
+          !/^(?:localhost|127\.0\.0\.1|(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+)$/.test(
+            u.hostname,
+          )
+        )
+          throw Error("只接受本机或局域网 IPv4 服务地址，不要填写路径");
+        if (!el("token").value.trim())
+          throw Error("请填写手机上配置的 Web 书源访问令牌");
+        return u.origin;
+      }
+      async function call(path, data) {
+        const base = origin();
+        const headers = { "x-legado-token": el("token").value.trim() };
+        if (data) headers["Content-Type"] = "application/json; charset=utf-8";
+        const response = await fetch(base + path, {
+          headers,
+          credentials: "omit",
+          cache: "no-store",
+          redirect: "error",
+          method: data ? "POST" : "GET",
+          body: data ? JSON.stringify(data) : undefined,
+          signal: AbortSignal.timeout(25000),
+        });
+        if (!response.ok)
+          throw Error(
+            "阅读接口返回 HTTP " +
+              response.status +
+              "，请确认客户端支持校验接口",
+          );
+        let r;
+        try {
+          r = await response.json();
+        } catch {
+          throw Error("未收到阅读校验接口的 JSON 响应");
+        }
+        if (!r.isSuccess || (!r.data && r.data !== ""))
+          throw Error(r.errorMsg || "客户端接口不可用");
+        return r.data;
+      }
+      function normalize(x, root = true) {
+        if (Array.isArray(x)) return x.map((v) => normalize(v, false));
+        if (typeof x !== "object" || x === null) return x;
+        const fields = Object.create(null);
+        for (const k of Object.keys(x).sort()) {
+          if (
+            root &&
+            [
+              "enabled",
+              "enabledExplore",
+              "customOrder",
+              "lastUpdateTime",
+              "respondTime",
+              "weight",
+            ].includes(k)
+          )
+            continue;
+          if (
+            root &&
+            {
+              bookSourceType: 0,
+              enabledCookieJar: true,
+              eventListener: false,
+              customButton: false,
+            }[k] === x[k]
+          )
+            continue;
+          const v = normalize(x[k], false);
+          if (
+            v == null ||
+            (typeof v === "string" && !v.trim()) ||
+            (typeof v === "object" &&
+              !Array.isArray(v) &&
+              !Object.keys(v).length)
+          )
+            continue;
+          fields[k] = v;
+        }
+        return fields;
+      }
+      const equal = (a, b) =>
+        JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
+      const fingerprint = async (s) =>
+        Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(JSON.stringify(s)),
+            ),
+          ),
+          (n) => n.toString(16).padStart(2, "0"),
+        ).join("");
+      const describe = (e) =>
+        e instanceof TypeError
+          ? "连接失败，请确认本地网络权限、地址及客户端接口。"
+          : e.message;
+      el("match").onclick = async () => {
+        if (busy) return;
+        reset();
+        lock(true);
+        try {
+          origin();
+          if (!el("file").files[0]) throw Error("请先选择待复检文件");
+          const raw = JSON.parse(
+            (await el("file").files[0].text()).replace(/^\uFEFF/, ""),
+          );
+          const src = Array.isArray(raw) ? raw : [raw];
+          if (
+            !src.length ||
+            src.some((s) => !s || typeof s.bookSourceUrl !== "string")
+          )
+            throw Error("文件缺少 bookSourceUrl");
+          const seen = new Set(),
+            rows = [];
+          for (let i = 0; i < src.length; i += 12) {
+            say("正在核对 " + i + " / " + src.length);
+            const part = src.slice(i, i + 12);
+            const data = await call(
+              "/getBookSourcesForManagement?urls=" +
+                encodeURIComponent(
+                  JSON.stringify(part.map((s) => s.bookSourceUrl)),
+                ),
+            );
+            if (!Array.isArray(data.sources) || !Array.isArray(data.states))
+              throw Error("客户端缺少书源版本信息");
+            for (const original of part) {
+              const url = original.bookSourceUrl;
+              const phone = data.sources.find((s) => s.bookSourceUrl === url);
+              const state = data.states.find((s) => s.bookSourceUrl === url);
+              if (
+                !phone ||
+                !state?.sourceRevision ||
+                !state.revision ||
+                !equal(original, phone) ||
+                seen.has(url)
+              ) {
+                log(
+                  (original.bookSourceName || url) +
+                    " · " +
+                    (!phone
+                      ? "手机未保存"
+                      : seen.has(url)
+                        ? "地址重复"
+                        : "规则或版本不一致"),
+                );
+                continue;
+              }
+              seen.add(url);
+              rows.push({
+                original,
+                phone,
+                state,
+                url,
+                id: await fingerprint(original),
+              });
+            }
+          }
+          ready = rows;
+          say(
+            "同版本 " +
+              ready.length +
+              " / " +
+              src.length +
+              "，仅对匹配的书源复检",
+          );
+        } catch (e) {
+          say(describe(e));
+        } finally {
+          lock(false);
+        }
+      };
+      el("stop").onclick = async () => {
+        if (!session) return;
+        stopping = true;
+        lock(true);
+        try {
+          await call("/stopBookSourceCheck", { sessionToken: session });
+          say("正在停止…");
+        } catch (e) {
+          stopping = false;
+          lock(true);
+          say(describe(e));
+        }
+      };
+      el("start").onclick = async () => {
+        if (busy || !ready.length) return;
+        lock(true);
+        stopping = false;
+        const items = ready;
+        ready = [];
+        finished = [];
+        try {
+          const key = el("key").value.trim() || "我的";
+          const start = await call("/startBookSourceCheck", {
+            keyword: key,
+            sources: items.map((x) => x.phone),
+          });
+          if (!start.sessionToken || !start.sourceRevisions)
+            throw Error("客户端没有返回检验会话");
+          session = start.sessionToken;
+          lock(true);
+          const pending = new Map(items.map((x) => [x.url, x]));
+          while (pending.size) {
+            say("客户端检验中　" + finished.length + " / " + items.length);
+            const data = await call("/getBookSourceCheckStates");
+            if (data.sessionToken && data.sessionToken !== session)
+              throw Error("设备会话已更换，已停止读取");
+            for (const state of data.states) {
+              const row = pending.get(state.bookSourceUrl);
+              if (
+                !row ||
+                !Object.hasOwn(statuses, state.status) ||
+                !(state.checkedAt > 0) ||
+                !state.revision ||
+                row.state.revision === state.revision ||
+                start.sourceRevisions[row.url] !== state.sourceRevision ||
+                state.sourceRevision !== row.state.sourceRevision
+              )
+                continue;
+              pending.delete(row.url);
+              finished.push({
+                original: row.original,
+                id: row.id,
+                status: state.status,
+                detail: String(state.detail || "").slice(0, 1200),
+                checkedAt: state.checkedAt,
+                key,
+              });
+              log(
+                (row.original.bookSourceName || row.url) +
+                  " · " +
+                  statuses[state.status],
+              );
+            }
+            if (!data.sessionToken || !pending.size) break;
+            await new Promise((r) => setTimeout(r, 1800));
+          }
+          say(
+            "收到有效结果 " +
+              finished.length +
+              " / " +
+              items.length +
+              "，通过 " +
+              finished.filter((x) => x.status === "PASSED").length +
+              " 条。未返回或版本有变化的记录未计入。",
+          );
+        } catch (e) {
+          say(describe(e) + "。连接中断时请在阅读中查看任务状态。");
+        } finally {
+          session = null;
+          el("token").value = "";
+          lock(false);
+        }
+      };
+      function save(v, name) {
+        const a = document.createElement("a");
+        a.download = name + ".json";
+        a.href = URL.createObjectURL(
+          new Blob([JSON.stringify(v, null, 2)], { type: "application/json" }),
+        );
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      }
+      el("results").onclick = () =>
+        save(
+          {
+            format: "bookforge-legado-1",
+            results: finished.map(({ original, ...rest }) => rest),
+          },
+          "阅读客户端复检回执",
+        );
+      el("passed").onclick = () =>
+        save(
+          finished.filter((r) => r.status === "PASSED").map((r) => r.original),
+          "阅读客户端通过书源",
+        );
+    </script>
+  </body>
+</html>

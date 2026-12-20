@@ -1,0 +1,233 @@
+"""Small, bounded public HTML reader. Every redirect is checked separately."""
+
+import ipaddress
+import json
+import os
+import re
+import socket
+import time
+from dataclasses import dataclass
+from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
+
+import urllib3
+from bs4 import BeautifulSoup
+
+
+class Problem(ValueError):
+    pass
+
+
+class FetchTimeout(Problem):
+    pass
+
+
+def clean(url):
+    try:
+        p = urlsplit(urldefrag(url.strip())[0])
+        host = (p.hostname or "").encode("idna").decode().lower()
+        if (
+            p.scheme not in ("http", "https")
+            or p.username is not None
+            or p.port not in (None, 80, 443)
+            or "." not in host
+            or not re.fullmatch(r"[a-z0-9.-]+", host)
+            or host.endswith((".local", ".localhost", ".internal"))
+            or re.search(r'[\s\\<>{}|"\x00-\x1f]|@js:|,\s*\{', url, re.IGNORECASE)
+        ):
+            raise ValueError
+        return urlunsplit(
+            (
+                p.scheme,
+                host + (f":{p.port}" if p.port else ""),
+                p.path or "/",
+                p.query,
+                "",
+            )
+        )
+    except (ValueError, UnicodeError):
+        raise Problem("请使用公开的 HTTP(S) 网址，仅支持 80 和 443 端口") from None
+
+
+def resolve(host):
+    try:
+        ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+    except OSError:
+        raise Problem("域名解析失败，请核对网址") from None
+    if not ips or any(
+        not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast
+        for ip in ips
+    ):
+        raise Problem("禁止访问本机、内网和保留地址")
+    return ips[0]
+
+
+def decode(data, ctype):
+    match = re.search(
+        r'charset\s*=\s*["\x27]?([\w-]+)',
+        ctype + " " + data[:2048].decode("ascii", "ignore"),
+        re.IGNORECASE,
+    )
+    enc = match[1].lower() if match else "utf-8"
+    for codec in (
+        enc if enc in ("utf-8", "utf8", "big5", "shift_jis") else "gb18030",
+        "utf-8",
+        "gb18030",
+    ):
+        try:
+            return data.decode(codec)
+        except UnicodeError:
+            pass
+    return data.decode("utf-8", "replace")
+
+
+@dataclass(frozen=True)
+class Request:
+    url: str
+    body: bytes | None = None
+    headers: tuple = ()
+
+    @property
+    def method(self):
+        return "GET" if self.body is None else "POST"
+
+
+def download(request, end, addresses):
+    url = request.url
+    p = urlsplit(url)
+    proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
+    if p.hostname not in addresses:
+        try:
+            addresses[p.hostname] = resolve(p.hostname)
+        except Problem as exc:
+            # Cloud proxy has its own DNS and private-network isolation.
+            if not (
+                proxy
+                and os.getenv("MANAGED_EGRESS") == "1"
+                and "域名解析" in str(exc)
+                and re.search(r"\.[a-z]{2,}$", p.hostname)
+            ):
+                raise
+            addresses[p.hostname] = None
+    ip = addresses[p.hostname]
+    if proxy:
+        # Managed forward proxies enforce network policy and resolve the target.
+        pool = urllib3.ProxyManager(proxy)
+        target = url
+    else:
+        args = (
+            {"server_hostname": p.hostname, "assert_hostname": p.hostname}
+            if p.scheme == "https"
+            else {}
+        )
+        pool = (
+            urllib3.HTTPSConnectionPool(ip, p.port or 443, **args)
+            if args
+            else urllib3.HTTPConnectionPool(ip, p.port or 80)
+        )
+        target = p.path + ("?" + p.query if p.query else "")
+    try:
+        r = pool.request(
+            request.method,
+            target,
+            body=request.body,
+            headers={
+                **dict(request.headers),
+                "Host": p.netloc,
+                "User-Agent": "BookSourceWorkshop/1.0",
+                "Accept-Encoding": "identity",
+            },
+            preload_content=False,
+            retries=False,
+            redirect=False,
+            timeout=urllib3.Timeout(total=min(10, max(1, end - time.monotonic()))),
+        )
+        try:
+            if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                dest = clean(urljoin(url, r.headers["location"]))
+                other = urlsplit(dest)
+                same = (p.scheme, p.netloc) == (other.scheme, other.netloc)
+                body = request.body if r.status in (307, 308) else None
+                if body is not None and not same:
+                    raise Problem("不转发跨域 POST 请求")
+                headers = tuple(
+                    (k, v)
+                    for k, v in request.headers
+                    if same and (body is not None or k.lower() != "content-type")
+                )
+                return Request(dest, body, headers), None
+            if r.status != 200:
+                raise Problem(f"网站返回 HTTP {r.status}，请检查链接或稍后重试")
+            ctype = r.headers.get("content-type", "")
+            if (
+                ctype
+                and "html" not in ctype.lower()
+                and "text/plain" not in ctype.lower()
+                and "json" not in ctype.lower()
+            ):
+                raise Problem("响应不是 HTML 或 JSON")
+            data = bytearray()
+            for chunk in r.stream(32768):
+                data.extend(chunk)
+                if len(data) > 3_000_000:
+                    raise Problem("页面超过 3 MB")
+                if time.monotonic() > end:
+                    raise FetchTimeout("请求超时")
+            return url, decode(bytes(data), ctype)
+        finally:
+            r.close()
+    except urllib3.exceptions.TimeoutError:
+        raise FetchTimeout("网站请求超时，请稍后重试") from None
+    except urllib3.exceptions.HTTPError:
+        raise Problem("网络连接失败，请检查站点和 HTTPS 证书") from None
+    finally:
+        pool.clear() if proxy else pool.close()
+
+
+class Reader:
+    def __init__(self, timeout=44):
+        self.cache = {}
+        self.addresses = {}
+        self.end = time.monotonic() + timeout
+        self.count = 0
+        self.structured = False
+
+    def __call__(self, url):
+        request = url if isinstance(url, Request) else Request(url)
+        start = request = Request(clean(request.url), request.body, request.headers)
+        for _ in range(5):
+            if request in self.cache:
+                return self.cache[request]
+            self.count += 1
+            if time.monotonic() > self.end:
+                raise FetchTimeout("已达到单站时间上限")
+            if self.count > 24:
+                raise Problem("已达到单站请求上限")
+            dest, html = download(request, self.end, self.addresses)
+            if html is None:
+                request = dest
+                continue
+            url = dest
+            if time.monotonic() > self.end:
+                raise FetchTimeout("已达到单站时间上限")
+            if html is not None:
+                if self.structured and html.lstrip("\ufeff \r\n\t").startswith(
+                    ("{", "[")
+                ):
+                    try:
+                        doc = json.loads(html.lstrip("\ufeff"))
+                        self.cache[start] = self.cache[request] = (url, doc)
+                        return url, doc
+                    except (ValueError, RecursionError):
+                        pass
+                doc = BeautifulSoup(html, "html.parser")
+                if self.structured:
+                    doc.__dict__["_source_text"] = html
+                if re.search(
+                    "captcha|安全验证|人机验证|Just a moment",
+                    str(doc.title) + html[:450],
+                    re.IGNORECASE,
+                ):
+                    raise Problem("站点需要安全验证，请使用公开静态书目页")
+                self.cache[start] = self.cache[request] = (url, doc)
+                return url, doc
+        raise Problem("重定向次数过多")

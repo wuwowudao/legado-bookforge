@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>书源工坊 · 批量制作与检验</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script src="/static/main.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <div class="brand">
+          <svg width="36" height="36" viewBox="0 0 40 40" fill="#127465">
+            <path
+              d="M2 9q9 0 16 6v21Q11 31 2 31zM38 9q-9 0-16 6v21q7-5 16-5z"
+            />
+            <path
+              d="M8 4q7 1 12 6 5-5 12-6v4q-6 1-12 6Q14 9 8 8"
+              fill="#69ab91"
+            />
+            <path d="M28 13l5-1.8V24l-2.5-1.1L28 25z" fill="#f1b756" /></svg
+          >书源工坊
+        </div>
+        <nav>
+          <button class="active" id="work" data-i="grid">制作书源</button
+          ><button id="verify" data-i="check">书源检验</button
+          ><button id="history" data-i="clock">任务记录</button>
+        </nav>
+        <button id="help" data-i="help">使用指南</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="hero">
+        <h1>批量制作书源</h1>
+        <p>根据网站生成阅读书源，自动分类后可导出或送检。</p>
+      </div>
+      <section id="desk">
+        <article class="input" id="maker">
+          <div class="heading">
+            <h2 data-i="link">网站列表</h2>
+            <button id="upload" data-i="upload">导入 TXT</button
+            ><input id="file" type="file" accept=".txt,text/plain" hidden />
+          </div>
+          <div class="editor">
+            <div id="lines">1</div>
+            <textarea
+              aria-label="网站列表"
+              id="urls"
+              wrap="off"
+              spellcheck="false"
+              placeholder="每行一个网址，例如&#10;https://example.com/books/&#10;https://example.org"
+            ></textarea>
+          </div>
+          <div class="under">
+            <span>共 <b id="count">0</b> 个网站</span
+            ><button id="example">填入示例</button><span class="divider"></span
+            ><button id="clear">清空</button>
+          </div>
+          <label for="key">搜索关键词 <small>（选填）</small></label>
+          <input
+            id="key"
+            placeholder="留空时，从书目页生成发现书源"
+            maxlength="80"
+          />
+          <p class="makeTip">
+            制作时采集首章样本。可在「书源检验」中单独检查生成的规则。
+          </p>
+          <button class="primary" data-i="play" id="start">开始制作</button>
+        </article>
+        <article class="input" id="checker" hidden>
+          <div class="heading">
+            <h2 data-i="upload">导入书源</h2>
+            <button id="fromMake">从制作结果添加</button>
+          </div>
+          <button id="drop">
+            <span class="uploadIcon" data-i="upload"></span>
+            <strong>选择或拖入 JSON 文件</strong>
+            <small>支持单个书源、书源数组和多个文件</small>
+          </button>
+          <input
+            type="file"
+            accept=".json,application/json,text/plain"
+            id="jsonFile"
+            multiple
+            hidden
+          />
+          <div class="under">
+            <span>共 <b id="total">0</b> 个书源</span>
+            <button id="paste">粘贴 JSON</button>
+            <span class="divider"></span>
+            <button id="emptyQueue">清空</button>
+          </div>
+          <div class="checkHead">
+            <b>阅读校验项目</b>
+            <button id="aboutChecks" data-i="help">判定标准</button>
+          </div>
+          <div id="options" role="group" aria-label="校验项目">
+            <label><input type="checkbox" name="search" checked />搜索</label>
+            <label
+              ><input type="checkbox" name="discovery" checked />发现</label
+            >
+            <label><input type="checkbox" name="info" checked />详情</label>
+            <label><input type="checkbox" name="category" checked />目录</label>
+            <label><input type="checkbox" name="content" checked />正文</label>
+          </div>
+          <div class="checkFields">
+            <label
+              >校验关键词<input id="checkKey" placeholder="我的" maxlength="80"
+            /></label>
+            <label
+              >单源超时（秒）<input
+                type="number"
+                id="checkTimeout"
+                required
+                min="1"
+                max="3600"
+                value="180"
+            /></label>
+          </div>
+          <div class="engineNote">
+            支持搜索 POST、JSONPath、XPath 与隔离脚本计算。请只检验可信书源。
+            <div class="engineActions">
+              <button id="preflight" title="只分析规则，不请求网站或运行脚本">
+                仅预检规则
+              </button>
+              <button id="native">阅读客户端复检</button>
+            </div>
+          </div>
+          <p class="hint" id="checkHint">优先使用书源自带的校验关键词。</p>
+          <div id="discoveryNotice" hidden>
+            <span id="noticeText"></span>
+            <button id="onlyDiscovery">仅检验发现</button>
+          </div>
+          <div class="switchrow">
+            <div>
+              <label for="repair">自动修复</label>
+              <p>先检验原规则，再尝试修复失效的选择器</p>
+            </div>
+            <input type="checkbox" id="repair" role="switch" />
+          </div>
+          <button class="primary" data-i="check" id="checkStart">
+            开始检验
+          </button>
+        </article>
+        <article class="output">
+          <div class="heading">
+            <h2 id="resultTitle" data-i="layers">制作结果</h2>
+            <div class="actions resultButtons">
+              <button id="report" class="outline" hidden>导出报告</button>
+              <button id="send" class="outline" data-i="check" disabled>
+                加入检验
+              </button>
+              <button id="export" class="outline" data-i="download" disabled>
+                导出书源
+              </button>
+            </div>
+          </div>
+          <div id="filters"></div>
+          <div class="categoryBar">
+            <div>
+              <select aria-label="按分组筛选" id="category">
+                <option value="">全部分组</option>
+              </select>
+              <input
+                id="lookup"
+                placeholder="搜索书源名或域名"
+                aria-label="搜索书源名或域名"
+                hidden
+              />
+              <small id="categoryHint">制作后自动分类</small>
+            </div>
+            <button id="policy" data-i="tag">分类规则</button>
+          </div>
+          <div id="progress" hidden></div>
+          <div id="list"></div>
+          <div id="pages" hidden></div>
+          <div id="foot" hidden></div>
+        </article>
+      </section>
+      <article id="records" hidden>
+        <div class="heading">
+          <h2 data-i="clock">任务记录</h2>
+          <button id="reset">清空记录</button>
+        </div>
+        <p>最近 20 次制作和检验任务保存在当前浏览器中。</p>
+        <div id="entries"></div>
+      </article>
+      <footer>适用于阅读（Legado）3.0 · 仅用于有权访问的公开网页</footer>
+    </main>
+    <dialog>
+      <div class="heading">
+        <h2 id="title"></h2>
+        <button aria-label="关闭" id="close" data-i="close"></button>
+      </div>
+      <div id="body"></div>
+    </dialog>
+    <div id="toast" hidden role="status"></div>
+  </body>
+</html>

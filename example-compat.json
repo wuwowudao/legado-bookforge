@@ -1,0 +1,29 @@
+[
+  {
+    "bookSourceGroup": "📚 小说,📁 常规小说",
+    "bookSourceName": "原古诗文网 · 扩展规则示例",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://www.gushiwen.cn/guwen/",
+    "enabled": true,
+    "enabledExplore": true,
+    "exploreUrl": "书目::https://www.gushiwen.cn/guwen/",
+    "lastUpdateTime": 1797688186638,
+    "ruleBookInfo": {
+      "init": "@put:{title:\"h1@text\"}",
+      "name": "@get:{title}"
+    },
+    "ruleContent": {
+      "content": "@css:.contson@text@js:result.trim()"
+    },
+    "ruleExplore": {
+      "bookList": "@xpath://*[@id=\"right1\"]//div//a",
+      "name": "@xpath:string(.)",
+      "bookUrl": "./@href"
+    },
+    "ruleToc": {
+      "chapterList": "@css:.bookcont a",
+      "chapterName": "text",
+      "chapterUrl": "href"
+    }
+  }
+]

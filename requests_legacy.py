@@ -1,0 +1,237 @@
+"""Build a bounded Legado request from URL options, independently of transport."""
+
+import json
+import re
+from urllib.parse import quote_plus, unquote_plus, urljoin, urlsplit
+
+import pyjson5
+
+from fetch import Problem, Request, clean
+from rule_context import (
+    Unsupported,
+    as_text,
+    calculate,
+    check_script,
+    current,
+    expand,
+    feature,
+)
+
+HEADERS = {
+    s.lower(): s
+    for s in [
+        "User-Agent",
+        "Accept",
+        "Accept-Language",
+        "Referer",
+        "Origin",
+        "X-Requested-With",
+        "Content-Type",
+    ]
+}
+
+
+def loose_object(text):
+    if isinstance(text, dict):
+        return text
+    if not isinstance(text, str) or len(text) > 32768:
+        raise Unsupported("请求参数或变量格式错误")
+    try:
+        obj = pyjson5.decode(text, maxdepth=12)
+        if isinstance(obj, dict):
+            return obj
+    except (ValueError, pyjson5.Json5Exception, RecursionError):
+        pass
+    raise Unsupported("无法解析 JSON5 参数或变量")
+
+
+def headers(raw, base):
+    if not raw:
+        return {}
+    result = {}
+    for key, v in loose_object(raw).items():
+        k = HEADERS.get(str(key).lower())
+        if not k or not isinstance(v, str):
+            continue
+        v = v.strip().replace("{{baseUrl}}", base).replace("{{source.getKey()}}", base)
+        if not v or len(v) > 1024 or not re.fullmatch(r"[ -~]+", v) or "{{" in v:
+            continue
+        if k in ("Referer", "Origin"):
+            if urlsplit(v).hostname != urlsplit(base).hostname:
+                continue
+            if urlsplit(v).username is not None or "?" in v:
+                continue
+        if k == "Content-Type" and not v.lower().startswith(
+            ("application/json", "application/x-www-form-urlencoded")
+        ):
+            continue
+        result[k] = v
+    return result
+
+
+def script_value(raw, placeholder):
+    m = re.fullmatch(r"@js:(.*)|<js>(.*)</js>", raw, re.DOTALL | re.IGNORECASE)
+    if not m:
+        return raw
+    script = (m[1] or m[2] or "").strip()
+    check_script(script)
+    if current.get().static:
+        return placeholder
+    return as_text(calculate(script, current.get().base))
+
+
+def split_options(raw):
+    # Ignore commas inside {{expressions}}, quoted strings and page alternatives.
+    depth = 0
+    quote = None
+    escaped = False
+    for i, ch in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"" and depth:
+            quote = ch
+        elif ch in "{[(":
+            depth += 1
+        elif ch in "}])":
+            depth = max(0, depth - 1)
+        elif ch == "," and not depth and raw[i + 1 :].lstrip().startswith("{"):
+            return raw[:i].strip(), loose_object(raw[i + 1 :])
+    return raw.strip(), {}
+
+
+def encode_form(raw, charset, static):
+    out = []
+    for piece in raw.split("&"):
+        name, sep, val = piece.partition("=")
+
+        def encode_part(s):
+            return quote_plus(
+                unquote_plus(s, encoding=charset, errors="strict"), encoding=charset
+            )
+
+        val = expand(
+            val, encode=lambda x: quote_plus(x, encoding=charset), static=static
+        )
+        if name.lower() in (
+            "password",
+            "passwd",
+            "token",
+            "cookie",
+            "authorization",
+            "access_token",
+            "api_key",
+        ) or (name.lower() == "action" and val.lower() != "search"):
+            raise Unsupported("仅发送公开搜索表单")
+        out.append(encode_part(name) + sep + encode_part(val))
+    return "&".join(out).encode("ascii")
+
+
+def make_request(raw, mode):
+    ctx = current.get()
+    base = ctx.base
+    raw = script_value(raw, "/dynamic")
+    raw = re.sub(r""",<\s*([\s\S]*?["']method["'][\s\S]*?)>$""", r",{\1}", raw)
+    address, options = split_options(raw)
+    opts = {str(k).lower(): v for k, v in options.items()}
+    allowed = {
+        "method",
+        "body",
+        "charset",
+        "headers",
+        "header",
+        "webview",
+        "type",
+        "retry",
+    }
+    if set(opts) - allowed or str(opts.get("webview", "")).lower() not in (
+        "",
+        "false",
+        "0",
+        "none",
+    ):
+        raise Unsupported("需要 WebView 或其他动态请求选项")
+    charset = str(opts.get("charset") or "utf-8").lower().replace("gb2312", "gb18030")
+    if charset not in ("utf-8", "utf8", "gbk", "gb18030", "big5"):
+        raise Unsupported("不支持此字符编码")
+    method = str(opts.get("method", "GET")).upper()
+    if method not in ("GET", "POST"):
+        raise Unsupported("请求方法不支持")
+
+    def enc(s):
+        return quote_plus(s, encoding=charset)
+
+    try:
+        address = expand(address, encode=enc, static=ctx.static)
+        address = re.sub(r"<([^<>]*?),[^<>]*>", r"\1", address)
+        if len(address) > 4096 or re.search(
+            r"[{}<>]|@js:|javascript:|\$\.", address, re.IGNORECASE
+        ):
+            raise Unsupported("未能解析入口模板")
+        url = clean(urljoin(base, address.replace(" ", "%20")))
+        h = headers(opts.get("headers") or opts.get("header"), base)
+        body = None
+        if method == "POST":
+            data = opts.get("body", "")
+            if (
+                mode != "搜索"
+                or urlsplit(url).hostname != urlsplit(base).hostname
+                or not re.search(r"\bkey2?\b", raw)
+            ):
+                raise Unsupported("仅支持同站、包含关键词的搜索 POST")
+            if re.search(
+                r"(?i)(?:^|/)(?:delete|login|logout|register|upload|admin|submit|update|pay|order)(?:[./]|$)",
+                urlsplit(url).path,
+            ):
+                raise Unsupported("仅发送公开搜索请求")
+            if (
+                isinstance(data, (list, dict))
+                or str(data).lstrip().startswith(("{", "["))
+                and not str(data).lstrip().startswith("{{")
+            ):
+                obj = data if not isinstance(data, str) else loose_object(data)
+
+                def render(x):
+                    if isinstance(x, str):
+                        return expand(x, static=ctx.static)
+                    if isinstance(x, dict):
+                        if any(
+                            re.search(
+                                r"password|token|authorization|cookie|api.key",
+                                k,
+                                re.IGNORECASE,
+                            )
+                            for k in x
+                        ):
+                            raise Unsupported("不发送带凭据的 JSON")
+                        return {k: render(v) for k, v in x.items()}
+                    if isinstance(x, list):
+                        return [render(v) for v in x]
+                    return x
+
+                body = json.dumps(
+                    render(obj), ensure_ascii=False, allow_nan=False
+                ).encode("utf-8")
+                h["Content-Type"] = "application/json; charset=utf-8"
+                feature("JSON POST")
+            elif isinstance(data, str):
+                body = encode_form(data, charset, ctx.static)
+                h["Content-Type"] = "application/x-www-form-urlencoded"
+                feature("表单 POST")
+            else:
+                raise Unsupported("无法解析搜索请求体")
+            if len(body) > 16384:
+                raise Unsupported("表单超过大小上限")
+        elif opts.get("body"):
+            raise Unsupported("GET 不能附带请求体")
+        if h or body is not None:
+            return Request(url, body, tuple(h.items()))
+        return url
+    except UnicodeError:
+        raise Problem("关键词或参数不适用于指定的编码") from None

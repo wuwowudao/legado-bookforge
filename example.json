@@ -1,0 +1,28 @@
+[
+  {
+    "bookSourceGroup": "📚 小说,📁 常规小说",
+    "bookSourceName": "📚📁 原古诗文网",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://www.gushiwen.cn/guwen/",
+    "enabled": true,
+    "enabledExplore": true,
+    "exploreUrl": "书目::https://www.gushiwen.cn/guwen/",
+    "lastUpdateTime": 1797688186638,
+    "ruleBookInfo": {
+      "name": "@css:h1@text"
+    },
+    "ruleContent": {
+      "content": "@css:.contson@text"
+    },
+    "ruleExplore": {
+      "bookList": "@css:#right1 div a",
+      "bookUrl": "href",
+      "name": "text"
+    },
+    "ruleToc": {
+      "chapterList": "@css:.bookcont a",
+      "chapterName": "text",
+      "chapterUrl": "href"
+    }
+  }
+]

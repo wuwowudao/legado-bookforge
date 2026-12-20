@@ -1,0 +1,291 @@
+"""Controlled integration fixtures for Legado's extended extraction paths."""
+
+import json
+import unittest
+from unittest.mock import patch
+from urllib.parse import quote_plus
+
+from fetch import Reader, Request
+from test_engine import DETAIL, HOME, LIST
+from verification import verify
+
+
+class CompatibilityTest(unittest.TestCase):
+    def setUp(self):
+        self.visits = []
+        self.pages = {
+            HOME + "find": LIST,
+            HOME + "novel/1": DETAIL,
+            HOME + "novel/a": '<div id="content">开头</div><div id="p">正文</div>',
+        }
+        self.source = {
+            "bookSourceUrl": HOME,
+            "searchUrl": "/find",
+            "ruleSearch": {
+                "bookList": ".book-list a",
+                "name": "text",
+                "bookUrl": "href",
+            },
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {
+                "chapterList": ".chapters a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+            },
+            "ruleContent": {"content": "#content@text"},
+        }
+
+    def read(self, target):
+        self.visits.append(target)
+        url = target.url if isinstance(target, Request) else target
+        return url, self.pages[url]
+
+    def verify(self, **kw):
+        return verify(self.source, reader=self.read, **kw)
+
+    def passes(self, **kw):
+        r = self.verify(**kw)
+        self.assertEqual(r["status"], "passed", r)
+        return r
+
+    def test_gbk_post(self):
+        self.source["searchUrl"] = (
+            "/find, { method: 'post', charset:'gbk', body:'q={{key}}&page={{page}}&submit=搜索', }"
+        )
+        r = self.passes(key="春天+风&雨")
+        first = self.visits[0]
+        self.assertEqual(
+            first.body.decode("ascii"),
+            "q="
+            + quote_plus("春天+风&雨", encoding="gbk")
+            + "&page=1&submit="
+            + quote_plus("搜索", encoding="gbk"),
+        )
+        self.assertEqual(first.method, "POST")
+        self.assertEqual(r["branches"][0]["method"], "POST")
+        self.assertEqual(self.visits[-1], HOME + "novel/a")
+
+    def test_json_post_and_jsonpath(self):
+        self.source.update(
+            searchUrl='/find,{"method":"POST","body":{"q":"{{key}}","page":1}}',
+            ruleSearch={
+                "bookList": "@json:$.items[*]",
+                "name": "$.title",
+                "bookUrl": "/book/{{$.id}}",
+            },
+            ruleBookInfo={"init": "$.data", "name": "$.title", "tocUrl": "$.toc"},
+            ruleToc={
+                "chapterList": "$.volumes[*].list[*]",
+                "chapterName": "title",
+                "chapterUrl": "/chapter/{$.cid}",
+            },
+            ruleContent={"content": "$..body"},
+        )
+        self.pages.update(
+            {
+                HOME + "find": {"items": [{"id": 11, "title": "初春"}]},
+                HOME + "book/11": {"data": {"title": "初春", "toc": "/toc"}},
+                HOME + "toc": {"volumes": [{"list": [{"title": "一", "cid": 5}]}]},
+                HOME + "chapter/5": {"ebook": {"body": "你好"}},
+            }
+        )
+        r = self.passes(key='一"二')
+        self.assertEqual(json.loads(self.visits[0].body), {"q": '一"二', "page": 1})
+        self.assertEqual(r["book"], "初春")
+        self.assertEqual(r["branches"][0]["chapter"], "一")
+        self.assertIn("2 字", r["steps"][-1]["note"])
+        self.pages[HOME + "chapter/5"] = {}
+        self.assertEqual(self.verify()["tags"], ["搜索正文失效"])
+
+    def test_xpath_mixed(self):
+        self.source.update(
+            ruleSearch={
+                "bookList": '//div[@class="book-list"]/a',
+                "name": "./text()",
+                "bookUrl": "./@href",
+            },
+            ruleToc={
+                "chapterList": '@xpath://div[@class="chapters"]/a',
+                "chapterName": "./text()",
+                "chapterUrl": "./@href",
+            },
+            ruleContent={"content": '//div[@id="p"]/text()'},
+        )
+        r = self.passes()
+        self.assertEqual(r["book"], "春天")
+        self.assertEqual(r["branches"][0]["chapter"], "第一章")
+        self.assertIn("XPath", r["branches"][0]["features"])
+
+    def test_js_postprocess_and_dynamic_url(self):
+        self.source["searchUrl"] = "/find?page={{(page-1)*20}}"
+        self.pages[HOME + "find?page=0"] = LIST
+        self.source["ruleContent"] = {
+            "content": "#content@text@js:result.replace(/开头/,'春天到了')"
+        }
+        with patch(
+            "rule_context.subprocess.run",
+            side_effect=AssertionError("预检不得运行脚本"),
+        ):
+            self.assertIsNone(verify(self.source, preflight=True))
+        self.assertIn("4 字", self.passes()["steps"][-1]["note"])
+        self.source["ruleContent"] = {
+            "content": """@js:java.getString('#p@text')+'一'"""
+        }
+        self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+
+    def test_js_discovery_and_list(self):
+        self.source.update(
+            exploreUrl="""@js:JSON.stringify([{title:'最新',url:'/find'}])""",
+            ruleExplore={
+                "bookList": """<js>[{name:'春天',url:'/novel/1'}]</js>""",
+                "name": "name",
+                "bookUrl": "url",
+            },
+        )
+        self.assertEqual(self.passes(options={"search": False})["book"], "春天")
+
+    def test_js_no_host_or_unbounded_loop(self):
+        self.source["ruleContent"] = {"content": "@js:while(true){}"}
+        self.assertEqual(self.verify()["status"], "unsupported")
+        self.source["ruleContent"] = {
+            "content": "@js:typeof fetch + typeof require + typeof process"
+        }
+        self.assertIn("27 字", self.passes()["steps"][-1]["note"])
+        for script in [
+            "java.ajax('https://example.org/')",
+            "Packages.org.jsoup.Jsoup.parse(result)",
+            "cookie.getKey('x')",
+        ]:
+            self.source["ruleContent"] = {"content": "@js:" + script}
+            self.assertEqual(
+                verify(self.source, preflight=True)["status"], "unsupported"
+            )
+
+    def test_combination_and_variables(self):
+        self.source.update(
+            ruleSearch={
+                "bookList": ".book-list@children",
+                "name": 'text@put:{u:"href"}',
+                "bookUrl": "@get:{u}",
+            },
+            ruleBookInfo={"init": '@put:{n:"h1@text"}', "name": "@get:{n}"},
+            ruleToc={
+                "chapterList": ".chapters a[0:-1]",
+                "chapterName": "text",
+                "chapterUrl": "href",
+            },
+            ruleContent={
+                "content": "#unknown@text||#content@text&&#p@text",
+                "replaceRegex": "##开头\\s*(正文)##$1",
+            },
+        )
+        r = self.passes()
+        self.assertIn("2 字", r["steps"][-1]["note"])
+        self.assertIn("春天", r["steps"][1]["note"])
+
+    def test_regex_rows(self):
+        self.source["ruleToc"] = {
+            "chapterList": ':<a href="([^"]+)">([^<]+)</a>',
+            "chapterName": "$2",
+            "chapterUrl": "$1",
+        }
+        self.assertEqual(self.passes()["branches"][0]["chapter"], "第一章")
+
+    def test_reject_sensitive_headers_and_unsafe_post(self):
+        self.source["safeHeaders"] = {
+            "Host": "local.test",
+            "Cookie": "secret",
+            "User-Agent": "MyReader",
+            "Authorization": "secret",
+            "Referer": "https://example.com/",
+        }
+        self.passes()
+        self.assertEqual(dict(self.visits[0].headers), {"User-Agent": "MyReader"})
+        for url in ("https://another.example.org/find", "/upload", "/login"):
+            self.source["searchUrl"] = url + ', {method:"POST",body:"q={{key}}"}'
+            self.assertEqual(
+                verify(self.source, preflight=True)["status"], "unsupported"
+            )
+
+    def test_post_and_get_same_url_cache_independent(self):
+        req = Request(HOME, b"q=x")
+        reader = Reader()
+        reader.structured = True
+        with patch(
+            "fetch.download", side_effect=[(HOME, '{"ok":1}'), (HOME, '{"ok":2}')]
+        ) as network:
+            self.assertEqual(reader(req)[1]["ok"], 1)
+            self.assertEqual(reader(HOME)[1]["ok"], 2)
+            self.assertEqual(reader(req)[1]["ok"], 1)
+            self.assertEqual(network.call_count, 2)
+
+    def test_preflight_overlap_and_public_site_access(self):
+        self.source["exploreUrl"] = "@js:java.ajax('https://books.example.org')"
+        with (
+            patch("verification.Reader", side_effect=AssertionError),
+            patch("rule_context.subprocess.run", side_effect=AssertionError),
+        ):
+            report = verify(self.source, preflight=True, explain=True)
+        self.assertEqual(report["status"], "pending")
+        self.assertEqual(
+            [part["status"] for part in report["branches"]], ["ready", "unsupported"]
+        )
+        self.assertNotIn("respondTime", report)
+        self.assertEqual(self.verify()["status"], "unsupported")
+
+    def test_js_functions_and_bounded_conversion(self):
+        self.source["ruleContent"] = {"content": "@js:(function(){return '一二三'})()"}
+        self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+        self.pages[HOME + "novel/a"] = '<p id="content">簡體中文測試</p>'
+        self.source["ruleContent"] = {
+            "content": "<js>java.t2s(result)</js>#content@text##简体中文"
+        }
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_jsoup_attr_pattern(self):
+        self.source["ruleToc"] = {
+            "chapterList": r"@css:.chapters a[href~=^a$]",
+            "chapterName": "text",
+            "chapterUrl": "href",
+        }
+        self.assertEqual(self.passes()["branches"][0]["chapter"], "第一章")
+
+    def test_post_transport_and_redirect(self):
+        import time
+
+        from fetch import Problem, download
+
+        with (
+            patch("fetch.urllib3.ProxyManager") as pm,
+            patch.dict("os.environ", {"https_proxy": "http://proxy.example.org"}),
+        ):
+            pool = pm.return_value
+            r = pool.request.return_value
+            r.status = 302
+            r.headers = {"location": "/results"}
+            post = Request(
+                HOME,
+                b"q=test",
+                (("Content-Type", "application/x-www-form-urlencoded"),),
+            )
+            target, data = download(
+                post, time.monotonic() + 30, {"books.example.org": "93.184.216.34"}
+            )
+            self.assertIsNone(data)
+            self.assertEqual(target, Request(HOME + "results"))
+            self.assertEqual(pool.request.call_args.args[0], "POST")
+            self.assertEqual(pool.request.call_args.kwargs["body"], b"q=test")
+            r.status = 307
+            r.headers = {"location": "https://other.example.org/"}
+            with self.assertRaises(Problem):
+                download(
+                    post, time.monotonic() + 30, {"books.example.org": "93.184.216.34"}
+                )
+
+    def test_direct_post_detail_does_not_refetch_with_get(self):
+        self.source["searchUrl"] = '/find,{"method":"POST","body":"s={{key}}"}'
+        self.pages[HOME + "find"] = DETAIL.replace('href="a"', 'href="/novel/a"')
+        self.passes()
+        self.assertEqual(len(self.visits), 2)
+        self.assertEqual(self.visits[0].method, "POST")
+        self.assertEqual(self.visits[1], HOME + "novel/a")
