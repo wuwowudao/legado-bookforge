@@ -27,3 +27,16 @@ reports/
 !/example-compat.json
 !/.devcontainer/devcontainer.json
 previous/
+
+# Android build outputs and local signing material
+.gradle/
+local.properties
+android/build/
+android/app/build/
+android/app/generated/
+*.keystore
+*.jks
+*.p12
+*.apk
+*.aab
+*.idsig

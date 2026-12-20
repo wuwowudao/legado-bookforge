@@ -216,7 +216,9 @@ function checkScope(options) {
 }
 syncChecks();
 let catalog;
-const loadCatalog = fetch("/api/categories")
+const loadCatalog = (window.bookforgeRequest
+  ? window.bookforgeRequest("categories").then((data) => new Response(JSON.stringify(data)))
+  : fetch("/api/categories"))
   .then((res) => {
     if (!res.ok) throw Error();
     return res.json();
@@ -1171,6 +1173,9 @@ function requestFor(r, repair, rules) {
   };
 }
 async function post(endpoint, value) {
+  if (window.bookforgeRequest) {
+    return window.bookforgeRequest(endpoint, value, progress.controller.signal);
+  }
   const response = await fetch("/api/" + endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1403,6 +1408,10 @@ $("report").onclick = () => {
   saveJson(report, "书源检验报告-" + report.length + ".json");
 };
 function saveJson(data, filename) {
+  if (window.bookforgeSave) {
+    window.bookforgeSave(filename, JSON.stringify(data, null, 2));
+    return;
+  }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
     new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),

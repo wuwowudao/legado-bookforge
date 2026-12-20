@@ -1,0 +1,32 @@
+body { padding-bottom: 74px; -webkit-tap-highlight-color: transparent; }
+button, a, select { touch-action: manipulation; }
+header .top { height: 54px; }
+header .brand { font-size: 18px; letter-spacing: 1px; gap: 8px; }
+header .brand svg { display:block; width: 30px; }
+header #help { font-size: 14px; gap: 5px; min-height: 44px; margin-left: auto; }
+header nav {
+  position: fixed; inset: auto 0 0; height: 68px; background: white;
+  z-index: 10; display: flex; gap: 0; border-top: 1px solid #dde7e4;
+  box-shadow: 0 -4px 16px #123d3006;
+}
+header nav button { flex: 1; flex-direction: column; gap: 4px; font-size: 12px; }
+header nav button svg { width: 21px; height: 21px; display: block; }
+header nav .active:after {
+  height: 29px; width: 62px; top: 6px; left: 50%; transform: translateX(-50%);
+  z-index: -1; background: #dff3ea; border-radius: 20px;
+}
+#toast { bottom: 84px; z-index: 12; }
+#desk .primary { min-height: 46px; }
+#options label { min-height: 37px; }
+.under button, .heading button, #filters button { min-height: 34px; }
+.hero { background-size: 50% auto; }
+@media (max-width: 760px) {
+  article { padding: 16px; }
+  .hero { padding: 19px 0 16px; background-position: right 4px; }
+  .hero p { font-size: 12px; }
+  .makeTip { margin: 14px 0; }
+  #list { max-height: none; }
+  #desk .output { margin-top: 12px; }
+  .resultButtons { flex-wrap: wrap; justify-content: flex-end; }
+  #resultTitle { white-space: nowrap; }
+}

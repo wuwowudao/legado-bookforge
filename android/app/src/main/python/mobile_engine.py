@@ -1,0 +1,72 @@
+"""Small, closed set of calls from the packaged UI. No HTTP server on Android."""
+
+import json
+import os
+
+import certifi
+
+os.environ["SSL_CERT_FILE"] = certifi.where()
+
+from categories import catalog
+from engine import make
+from fetch import Problem
+from js_worker import RUNTIME
+from rule_context import Unsupported
+from verification import verify
+
+
+def isolated_eval(payload):
+    from java import jclass
+
+    sandbox = jclass("io.github.wuwowudao.bookforge.ScriptSandbox")
+    # Only a JSON string enters the isolated V8 process, never the app bridge.
+    program = (
+        "globalThis.__job=JSON.parse(" + json.dumps(payload.decode()) + ");" + RUNTIME
+    )
+    try:
+        return str(sandbox.evaluate(program))
+    except Exception:
+        raise Unsupported(
+            "脚本需要支持独立沙箱的新版 Android System WebView，或脚本执行失败"
+        ) from None
+
+
+def check(item, preflight=False, explain=False):
+    source = item.get("source")
+    if not isinstance(source, dict):
+        raise Problem("请提供阅读书源对象")
+    return verify(
+        source,
+        item.get("key", "").strip(),
+        item.get("repair") is True,
+        preflight=preflight,
+        explain=explain,
+        options=item.get("options"),
+    )
+
+
+def dispatch(endpoint, payload):
+    if endpoint == "categories":
+        result = catalog()
+    else:
+        if len(payload.encode()) > 1024 * 1024:
+            raise Problem("输入超过 1 MB")
+        data = json.loads(payload)
+        if endpoint == "make":
+            result = make(
+                data["url"].strip(),
+                data.get("key", "").strip(),
+                data.get("repair", True) is True,
+                data.get("rules"),
+            )
+        elif endpoint == "check":
+            result = check(data)
+        elif (
+            endpoint in ("preflight", "preflight?explain=1")
+            and isinstance(data, list)
+            and len(data) <= 50
+        ):
+            result = [check(item, True, endpoint.endswith("=1")) for item in data]
+        else:
+            raise Problem("操作无效")
+    return json.dumps(result, ensure_ascii=True, allow_nan=False)

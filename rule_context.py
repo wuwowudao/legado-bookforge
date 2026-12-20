@@ -84,16 +84,30 @@ def calculate(script, result=""):
     if len(payload) > 8_000_000:
         raise Unsupported("脚本输入过长")
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-B", str(Path(__file__).with_name("js_worker.py"))],
-            input=payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
-            timeout=1.8,
-            check=True,
-        )
-        out, variables = json.loads(proc.stdout)
+        if hasattr(sys, "getandroidapilevel") or sys.platform == "android":
+            from mobile_engine import isolated_eval
+
+            out, variables = json.loads(isolated_eval(payload))
+        else:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(Path(__file__).with_name("js_worker.py")),
+                ],
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={
+                    k: os.environ[k]
+                    for k in ("SystemRoot", "WINDIR")
+                    if k in os.environ
+                },
+                timeout=1.8,
+                check=True,
+            )
+            out, variables = json.loads(proc.stdout)
         if (
             not isinstance(variables, dict)
             or len(variables) > 128

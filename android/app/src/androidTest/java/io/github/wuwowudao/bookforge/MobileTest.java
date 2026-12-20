@@ -1,0 +1,58 @@
+package io.github.wuwowudao.bookforge;
+
+import android.app.Instrumentation;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import com.chaquo.python.Python;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.io.InputStream;
+import java.util.Scanner;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public class MobileTest {
+    @Test public void packagedEngine() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        ScriptSandbox.init(inst.getTargetContext());
+        Python engine = MainActivity.runtime(inst.getTargetContext());
+        try (InputStream input = inst.getContext().getAssets().open("replay.py");
+             Scanner script = new Scanner(input, "UTF-8").useDelimiter("\\A")) {
+            engine.getBuiltins().callAttr("exec", script.next(), engine.getBuiltins().callAttr("dict"));
+        }
+    }
+
+    private String eval(ActivityScenario<MainActivity> scenario, String code) throws Exception {
+        ArrayBlockingQueue<String> values = new ArrayBlockingQueue<>(1);
+        scenario.onActivity(activity -> activity.web.evaluateJavascript(code, values::offer));
+        return values.poll(6, TimeUnit.SECONDS);
+    }
+
+    private void waitFor(ActivityScenario<MainActivity> activity, String code) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            if ("true".equals(eval(activity, code))) return;
+            Thread.sleep(250);
+        }
+        fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
+    }
+
+    @Test public void importAndPreflight() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            assertEquals("true", eval(activity, "getComputedStyle(document.querySelector('nav')).position==='fixed'"));
+            eval(activity, "$('verify').click();$('paste').click();"
+                + "$('jsonText').value=JSON.stringify([{bookSourceName:'春', bookSourceUrl:'https://books.example.org/',"
+                + "exploreUrl:'书目::https://books.example.org/',ruleExplore:{bookList:'.books a',name:'text',bookUrl:'href'},"
+                + "ruleToc:{chapterList:'.chapters a',chapterName:'text',chapterUrl:'href'},"
+                + "ruleContent:{content:'#content@text'}}]);$('parse').click();"
+                + "$('onlyDiscovery').click();$('preflight').click()");
+            waitFor(activity, "!busy && rows.length===1 && rows[0].preflight && rows[0].status==='pending'");
+            waitFor(activity, "document.documentElement.scrollWidth <= innerWidth+1");
+        }
+    }
+}

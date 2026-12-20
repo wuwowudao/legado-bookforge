@@ -3,24 +3,8 @@
 import json
 import sys
 
-import quickjs
 
-
-def run():
-    if sys.platform.startswith("linux"):
-        import resource
-
-        resource.setrlimit(resource.RLIMIT_AS, (192 * 1024**2,) * 2)
-        resource.setrlimit(resource.RLIMIT_CPU, (1, 1))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    ctx = quickjs.Context()
-    ctx.set_memory_limit(48 * 1024**2)
-    ctx.set_max_stack_size(512 * 1024)
-    ctx.set_time_limit(0.15)
-    data = json.load(sys.stdin)
-    ctx.set("__job", ctx.parse_json(json.dumps(data, ensure_ascii=True)))
-    return ctx.eval("""
+RUNTIME = """
     (() => {
       const job = __job;
       delete globalThis.__job;
@@ -39,7 +23,26 @@ def run():
       if (out.length>1100000) throw Error('size');
       return out;
     })()
-    """)
+    """
+
+
+def run():
+    import quickjs
+
+    if sys.platform.startswith("linux"):
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (192 * 1024**2,) * 2)
+        resource.setrlimit(resource.RLIMIT_CPU, (1, 1))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    ctx = quickjs.Context()
+    ctx.set_memory_limit(48 * 1024**2)
+    ctx.set_max_stack_size(512 * 1024)
+    ctx.set_time_limit(0.15)
+    data = json.load(sys.stdin)
+    ctx.set("__job", ctx.parse_json(json.dumps(data, ensure_ascii=True)))
+    return ctx.eval(RUNTIME)
 
 
 if __name__ == "__main__":
