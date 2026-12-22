@@ -20,15 +20,21 @@ for page in (
         assert response.status == 200 and response.read(100), page
 for example in ("example.json", "example-compat.json"):
     source = json.loads((root / example).read_text(encoding="utf-8"))[0]
-    rows = [{"source": source}, {"source": source, "options": {"search": False}}]
+    rows = [
+        {"source": source},
+        {"source": source, "options": {"search": False}},
+        {"source": source, "options": {"skipEmptySearch": False}},
+    ]
     request = Request(
         site + "/api/preflight?explain=1",
         data=json.dumps(rows).encode(),
         headers={"Content-Type": "application/json"},
     )
     with http.open(request, timeout=8) as response:
-        first, second = json.load(response)
-    assert first["tags"] == ["搜索链接规则为空"]
+        first, second, strict = json.load(response)
+    # 示例只有发现入口：默认跳过搜索仍可进入实测，严格模式才报缺失。
+    assert first["status"] == "pending" and first["mode"] == "发现", first
+    assert strict["tags"] == ["搜索链接规则为空"], strict
     assert second["status"] == "pending" and second["preflight"]
     assert second["branches"][0]["status"] == "ready"
 print("页面、资源、分类接口和两份示例预检均正常。")
