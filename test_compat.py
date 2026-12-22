@@ -412,3 +412,58 @@ class RuleEdgeTest(unittest.TestCase):
         }
         result = verify(source, reader=read, options={"discovery": False})
         self.assertEqual(result["status"], "passed", result.get("error"))
+
+
+class PaginationTest(unittest.TestCase):
+    """目录分页（nextTocUrl）和正文多页拼接（nextContentUrl）。"""
+
+    HOME = "https://books.example.org/"
+
+    def read(self, target):
+        url = getattr(target, "url", target)
+        return url, BeautifulSoup(self.pages[url], "html.parser")
+
+    def source(self):
+        return {
+            "bookSourceName": "分页",
+            "bookSourceUrl": self.HOME,
+            "enabled": True,
+            "enabledExplore": True,
+            "exploreUrl": "书目::" + self.HOME + "list",
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleExplore": {"bookList": ".list a", "name": "text", "bookUrl": "href"},
+            "ruleToc": {
+                "chapterList": ".toc a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+                "nextTocUrl": "#next@href",
+            },
+            "ruleContent": {
+                "content": "#content@text",
+                "nextContentUrl": "#next@href",
+            },
+        }
+
+    def test_toc_pagination(self):
+        self.pages = {
+            self.HOME + "list": '<div class="list"><a href="/b/1">书一</a></div>',
+            self.HOME + "b/1": '<h1>书一</h1><div class="toc"></div>'
+                              '<a id="next" href="/b/1?p=2">下页</a>',
+            self.HOME + "b/1?p=2": '<div class="toc"><a href="/c/1">第一章</a></div>',
+            self.HOME + "c/1": '<div id="content">' + "甲" * 80 + "</div>",
+        }
+        result = verify(self.source(), reader=self.read, options={"search": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(result["branches"][0]["chapter"], "第一章")
+
+    def test_content_pagination(self):
+        self.pages = {
+            self.HOME + "list": '<div class="list"><a href="/b/1">书一</a></div>',
+            self.HOME + "b/1": '<h1>书一</h1><div class="toc"><a href="/c/1">第一章</a></div>',
+            self.HOME + "c/1": '<div id="content">' + "甲" * 80 + "</div>"
+                              '<a id="next" href="/c/1?p=2">下一页</a>',
+            self.HOME + "c/1?p=2": '<div id="content">' + "乙" * 80 + "</div>",
+        }
+        result = verify(self.source(), reader=self.read, options={"search": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertIn("161 字", result["steps"][-1]["note"])
