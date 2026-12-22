@@ -204,3 +204,72 @@ class ProxyResolveTest(unittest.TestCase):
 
     def test_private_address_stays_generic(self):
         self.assertIn("内网", self.error("10.0.0.1"))
+
+
+class CollectionRegressionTest(unittest.TestCase):
+    """来自线上书源合集的写法：字符串类型、列表命中但书名规则失效。"""
+
+    HOME = "https://books.example.org/"
+
+    def setUp(self):
+        home = self.HOME
+        self.pages = {
+            home + "catalog": '<div class="list"><a href="/b/1">书一</a></div>',
+            home + "b/1": '<h1>书一</h1><div class="toc"><a href="/c/1">第一章</a></div>',
+            home + "c/1": '<div id="content">' + "甲" * 80 + "</div>",
+        }
+
+    def read(self, url):
+        return url, BeautifulSoup(self.pages[url], "html.parser")
+
+    def source(self):
+        return {
+            "bookSourceName": "合集样例",
+            "bookSourceUrl": self.HOME,
+            "enabled": True,
+            "enabledExplore": True,
+            "exploreUrl": "书目::" + self.HOME + "catalog",
+            "ruleBookInfo": {"name": "@css:h1@text"},
+            "ruleExplore": {"bookList": "@css:.list a", "name": "text", "bookUrl": "href"},
+            "ruleToc": {
+                "chapterList": "@css:.toc a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+            },
+            "ruleContent": {"content": "@css:#content@text"},
+        }
+
+    def test_string_book_source_type(self):
+        source = self.source()
+        source["bookSourceType"] = "0"
+        self.assertEqual(
+            verify(source, reader=self.read, options={"search": False})["status"],
+            "passed",
+        )
+        source["bookSourceType"] = "文本"
+        self.assertEqual(
+            verify(source, reader=self.read, options={"search": False})["status"],
+            "unsupported",
+        )
+
+    def test_link_rule_with_request_options(self):
+        # 合集里常见的写法：书名链接带 ,{"charset":"gbk"} 请求选项。
+        self.pages[self.HOME + "catalog"] = (
+            '<div class="list"><a href="/b/1">书一</a></div>'
+        )
+        source = self.source()
+        source["ruleExplore"]["bookUrl"] = 'href##$##,{"charset":"gbk"}'
+        source["ruleBookInfo"]["tocUrl"] = 'a.toc@href##$##,{"charset":"gbk"}'
+        self.pages[self.HOME + "b/1"] = (
+            '<h1>书一</h1><a class="toc" href="/b/1">目录</a>'
+            '<div class="toc"><a href="/c/1">第一章</a></div>'
+        )
+        result = verify(source, reader=self.read, options={"search": False})
+        self.assertEqual(result["status"], "passed")
+
+    def test_list_matches_but_name_rule_empty(self):
+        source = self.source()
+        source["ruleExplore"]["name"] = "@css:span.missing@text"
+        result = verify(source, reader=self.read, options={"search": False})
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("书名规则", result.get("error", ""))
