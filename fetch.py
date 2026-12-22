@@ -48,15 +48,27 @@ def clean(url):
         raise Problem("请使用公开的 HTTP(S) 网址，仅支持 80 和 443 端口") from None
 
 
+PROXY_POOLS = (
+    (ipaddress.ip_network("198.18.0.0/15"), "代理的 fake-ip 虚拟地址"),
+    (ipaddress.ip_network("100.64.0.0/10"), "代理或虚拟组网地址"),
+)
+
+
 def resolve(host):
     try:
         ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
     except OSError:
         raise Problem("域名解析失败，请核对网址") from None
-    if not ips or any(
-        not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast
-        for ip in ips
+    addresses = [ipaddress.ip_address(ip) for ip in ips]
+    if not addresses or any(
+        not ip.is_global or ip.is_multicast for ip in addresses
     ):
+        for pool, label in PROXY_POOLS:
+            if addresses and all(ip in pool for ip in addresses):
+                raise Problem(
+                    f"域名解析到{label}（{pool}），"
+                    "请关闭代理的 fake-ip 或为该域名设置直连后重试"
+                )
         raise Problem("禁止访问本机、内网和保留地址")
     return ips[0]
 

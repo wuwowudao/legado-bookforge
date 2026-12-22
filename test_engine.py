@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
@@ -181,3 +182,25 @@ class DetailFallbackTest(unittest.TestCase):
         )
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["book"], "书一")
+
+
+class ProxyResolveTest(unittest.TestCase):
+    """代理的 fake-ip 不能只说成「内网或保留地址」。"""
+
+    def error(self, ip):
+        stub = [(2, 1, 6, "", (ip, 0))]
+        with patch("fetch.socket.getaddrinfo", return_value=stub):
+            with self.assertRaises(Problem) as caught:
+                resolve("books.example.org")
+        return str(caught.exception)
+
+    def test_fake_ip_pool(self):
+        message = self.error("198.18.0.33")
+        self.assertIn("fake-ip", message)
+        self.assertIn("198.18.0.0/15", message)
+
+    def test_carrier_nat_pool(self):
+        self.assertIn("虚拟组网", self.error("100.100.100.100"))
+
+    def test_private_address_stays_generic(self):
+        self.assertIn("内网", self.error("10.0.0.1"))
