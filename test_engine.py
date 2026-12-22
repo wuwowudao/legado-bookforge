@@ -112,3 +112,72 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(
             decode("中文".encode("gbk"), "text/html; charset=gb2312"), "中文"
         )
+
+
+class DetailFallbackTest(unittest.TestCase):
+    """发现入口的列表规则匹配不到元素时，不能把列表页当成详情页放行。"""
+
+    HOME = "https://shop.example.org/"
+    SEARCH = HOME + "find?q=%E6%98%A5"
+
+    def setUp(self):
+        home = self.HOME
+        self.pages = {
+            home: '<h1>书城</h1><div class="books"><a href="/b/1">书一</a></div>',
+            home + "b/1": '<h1>书一</h1><div class="toc"><a href="/c/1">第一章</a></div>',
+            home + "c/1": '<div id="content">' + "甲" * 80 + "</div>",
+            # 搜索入口直接返回详情页（单条结果），Legado 允许这种写法。
+            self.SEARCH: '<h1>书一</h1><div class="toc"><a href="/c/1">第一章</a></div>',
+        }
+
+    def read(self, url):
+        if url.startswith(self.HOME + "find?q="):
+            url = self.SEARCH
+        return url, BeautifulSoup(self.pages[url], "html.parser")
+
+    def source(self, listing):
+        return {
+            "bookSourceName": "测试",
+            "bookSourceUrl": self.HOME,
+            "enabled": True,
+            "enabledExplore": True,
+            "exploreUrl": "书目::" + self.HOME,
+            "searchUrl": self.HOME + "find?q={{key}}",
+            "ruleBookInfo": {"name": "@css:h1@text"},
+            "ruleExplore": {"bookList": listing, "name": "text", "bookUrl": "href"},
+            "ruleToc": {
+                "chapterList": "@css:.toc a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+            },
+            "ruleContent": {"content": "@css:#content@text"},
+        }
+
+    def test_broken_list_fails(self):
+        result = verify(
+            self.source("@css:#typo a"),
+            reader=self.read,
+            options={"search": False},
+        )
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["tags"], ["发现失效"])
+        self.assertEqual(result["patch"], {})
+
+    def test_broken_list_is_repaired(self):
+        result = verify(
+            self.source("@css:#typo a"),
+            repair=True,
+            reader=self.read,
+            options={"search": False},
+        )
+        self.assertEqual(result["status"], "fixed")
+        self.assertIn("ruleExplore", result["patch"])
+
+    def test_search_detail_entry_still_allowed(self):
+        result = verify(
+            self.source("@css:.book-list a"),
+            reader=self.read,
+            options={"discovery": False},
+        )
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["book"], "书一")

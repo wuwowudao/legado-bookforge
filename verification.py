@@ -249,18 +249,18 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
             else []
         )
         if not books:
-            # Legado can treat a single result that redirects to the detail page as a book.
+            # Legado can treat a single search result that redirects to the detail
+            # page as a book. 发现入口本身就是列表页，列表规则匹配不到元素时属于
+            # 规则失效，不能当作详情页放行，否则会掩盖已经失效的发现规则。
             info = section(source, "ruleBookInfo")
             raw = string(info, "name")
-            if raw and (
-                direct
-                or (
-                    not pattern
-                    and not (
-                        "bookList" in parsed
-                        and select(doc, parsed["bookList"], limit=1)
-                    )
-                )
+            listed = "bookList" in parsed and bool(
+                select(doc, parsed["bookList"], limit=1)
+            )
+            if (
+                ctx["mode"] == "搜索"
+                and raw
+                and (direct or (not pattern and not listed))
             ):
                 root = info_root(
                     doc,
