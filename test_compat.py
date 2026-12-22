@@ -467,3 +467,52 @@ class PaginationTest(unittest.TestCase):
         result = verify(self.source(), reader=self.read, options={"search": False})
         self.assertEqual(result["status"], "passed", result.get("error"))
         self.assertIn("161 字", result["steps"][-1]["note"])
+
+
+class WebViewRuleTest(unittest.TestCase):
+    """ruleContent.webJs 交给宿主 WebView 求值。"""
+
+    HOME = "https://books.example.org/"
+
+    def read(self, target):
+        url = getattr(target, "url", target)
+        if url.startswith(self.HOME + "find?q="):
+            url = self.HOME + "find/"
+        pages = {
+            self.HOME + "find/": '<div class="book-list"><a href="/b/1">春天</a></div>',
+            self.HOME + "b/1": '<h1>春天</h1><div class="chapters"><a href="a">第一章</a></div>',
+            self.HOME + "b/a": '<div id="content">未渲染</div>',
+            self.HOME + "novel/a": '<div id="content">未渲染</div>',
+        }
+        return url, BeautifulSoup(pages[url], "html.parser")
+
+    def source(self):
+        return {
+            "bookSourceName": "WebView",
+            "bookSourceUrl": self.HOME,
+            "searchUrl": "/find?q={{key}}",
+            "ruleSearch": {"bookList": ".book-list a", "name": "text", "bookUrl": "href"},
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {"chapterList": ".chapters a", "chapterName": "text", "chapterUrl": "href"},
+            "ruleContent": {
+                "content": "#content@text",
+                "webJs": "document.querySelector('#rendered').textContent",
+            },
+        }
+
+    def test_web_js_uses_host(self):
+        with patch("fetch.web_view", return_value="渲染后的正文" * 10):
+            result = verify(self.source(), reader=self.read, options={"discovery": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertIn("WebView", result["steps"][-1]["note"])
+
+    def test_web_js_without_android(self):
+        import fetch
+
+        def refuse(*args, **kwargs):
+            raise fetch.Problem("WebView 规则需要在安卓端检验")
+
+        with patch("fetch.web_view", side_effect=refuse):
+            result = verify(self.source(), reader=self.read, options={"discovery": False})
+        self.assertEqual(result["status"], "unsupported")
+        self.assertIn("安卓", result["error"])

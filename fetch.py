@@ -5,6 +5,7 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 from dataclasses import dataclass
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
@@ -19,6 +20,22 @@ class Problem(ValueError):
 
 class FetchTimeout(Problem):
     pass
+
+
+def web_view(url, script="", wait_ms=600):
+    """安卓端用系统 WebView 渲染后再取 DOM 或脚本结果。"""
+    if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
+        raise Problem("WebView 规则需要在安卓端检验")
+    from java import jclass
+
+    try:
+        return str(
+            jclass("io.github.wuwowudao.bookforge.WebEngine").fetch(
+                url, int(wait_ms), script or ""
+            )
+        )
+    except Exception as exc:
+        raise Problem(f"WebView 渲染失败：{exc}") from None
 
 
 def clean(url):

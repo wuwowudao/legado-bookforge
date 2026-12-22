@@ -41,6 +41,15 @@ public class MobileTest {
         fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
     }
 
+    @Test public void webViewRendering() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        WebEngine.init(inst.getTargetContext());
+        String text = WebEngine.fetch(
+                "data:text/html,<div id='x'>你好</div>", 200,
+                "document.getElementById('x').textContent");
+        assertEquals("你好", text);
+    }
+
     @Test public void importAndPreflight() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");

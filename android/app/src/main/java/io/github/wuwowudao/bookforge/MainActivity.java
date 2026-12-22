@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
             return;
         }
         ScriptSandbox.init(this);
+        WebEngine.init(this);
         FrameLayout container = new FrameLayout(this);
         container.setBackgroundColor(0xffffffff);
         if (Build.VERSION.SDK_INT >= 35) {
