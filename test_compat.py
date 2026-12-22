@@ -345,3 +345,70 @@ class HostScriptTest(unittest.TestCase):
 
     def test_t2s_conversion(self):
         self.assertEqual(self.run_check("@js:java.t2s('繁體中文測試')")["status"], "passed")
+
+
+class RuleEdgeTest(unittest.TestCase):
+    """JSONPath 过滤、ruleToc.formatJs、JS 拼出来的搜索 POST。"""
+
+    HOME = "https://books.example.org/"
+
+    def test_jsonpath_filter_expression(self):
+        from expressions import json_path
+
+        expr = json_path("$[?(@.category != '文学')]")
+        rows = [{"category": "文学"}, {"category": "玄幻"}]
+        self.assertEqual([m.value for m in expr.find(rows)], [{"category": "玄幻"}])
+
+    def test_toc_format_js(self):
+        pages = {
+            self.HOME + "list": '<div class="list"><a href="/b/1">书一</a></div>',
+            self.HOME + "b/1": '<h1>书一</h1><div class="toc"><a href="/c/1">一</a><a href="/c/2">二</a></div>',
+            self.HOME + "c/1": '<div id="content">' + "甲" * 80 + "</div>",
+            self.HOME + "c/2": '<div id="content">' + "乙" * 80 + "</div>",
+        }
+
+        def read(url):
+            return url, BeautifulSoup(pages[url], "html.parser")
+
+        source = {
+            "bookSourceName": "倒序目录",
+            "bookSourceUrl": self.HOME,
+            "enabled": True,
+            "enabledExplore": True,
+            "exploreUrl": "书目::" + self.HOME + "list",
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleExplore": {"bookList": ".list a", "name": "text", "bookUrl": "href"},
+            "ruleToc": {
+                "chapterList": ".toc a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+                "formatJs": "chapters.reverse();",
+            },
+            "ruleContent": {"content": "#content@text"},
+        }
+        result = verify(source, reader=read, options={"search": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(result["branches"][0]["chapter"], "二")
+
+    def test_post_body_built_by_script(self):
+        pages = {
+            "https://books.example.org/find/": '<div class="book-list"><a href="/b/1">春天</a></div>',
+            self.HOME + "b/1": '<h1>春天</h1><div class="chapters"><a href="/c/1">第一章</a></div>',
+            self.HOME + "c/1": '<div id="content">' + "甲" * 80 + "</div>",
+        }
+
+        def read(target):
+            url = getattr(target, "url", target)
+            return url, BeautifulSoup(pages[url], "html.parser")
+
+        source = {
+            "bookSourceName": "脚本 POST",
+            "bookSourceUrl": self.HOME,
+            "searchUrl": '@js:"/find/," + JSON.stringify({method:"POST",body:"searchkey="+key})',
+            "ruleSearch": {"bookList": ".book-list a", "name": "text", "bookUrl": "href"},
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {"chapterList": ".chapters a", "chapterName": "text", "chapterUrl": "href"},
+            "ruleContent": {"content": "#content@text"},
+        }
+        result = verify(source, reader=read, options={"discovery": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))

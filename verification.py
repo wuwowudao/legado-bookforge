@@ -1,5 +1,6 @@
 """Run a supplied Legado source. No site inference on the normal check path."""
 
+import json
 import re
 import time
 from copy import deepcopy
@@ -156,7 +157,7 @@ BOOK = ("bookList", "name", "bookUrl")
 TOC = ("chapterList", "chapterName", "chapterUrl")
 
 
-def links(page, rule, names):
+def links(page, rule, names, single=True):
     base, doc = page
     rows = select(doc, rule[names[0]])
     if rule.get("reverse"):
@@ -180,7 +181,8 @@ def links(page, rule, names):
             raise Unsupported("不支持动态章节或书籍链接")
         result.append((name, clean(urljoin(base, href)) if href else base))
         # A second chapter URL is only needed by Legado's multi-page reader.
-        break
+        if single:
+            break
     return result
 
 
@@ -204,7 +206,7 @@ def compile_rules(source, listing, ctx, opts):
         rule = section(source, group)
         if (
             stage == 2
-            and (rule.get("preUpdateJs") or rule.get("formatJs"))
+            and rule.get("preUpdateJs")
             or stage == 3
             and rule.get("content")
             and any(rule.get(k) for k in ("webJs", "sourceRegex", "imageDecode"))
@@ -222,6 +224,10 @@ def compile_rules(source, listing, ctx, opts):
             if k in LINK_FIELDS:
                 raw = strip_link_options(raw)
             parsed[k] = parse(raw, k not in ("bookList", "chapterList", "init"))
+        if stage == 2:
+            fmt = string(rule, "formatJs")
+            if fmt:
+                parsed["formatJs"] = fmt
         if stage == 3 and "content" in parsed and rule.get("replaceRegex"):
             exp = string(rule, "replaceRegex")
             if not exp.startswith("##"):
@@ -242,6 +248,36 @@ def compile_rules(source, listing, ctx, opts):
             raise Missing("缺少书目列表或书名规则")
         compiled.append((group, parsed))
     return compiled
+
+
+def format_toc(script, rows):
+    """执行 ruleToc.formatJs：脚本可改写 chapters 数组，返回章节顺序。"""
+    from rule_context import calculate
+
+    chapters = [
+        {"name": name, "url": url, "index": i} for i, (name, url) in enumerate(rows)
+    ]
+    wrapped = (
+        "(function(chapters){"
+        + script
+        + ";return typeof out!=='undefined'&&Array.isArray(out)&&!chapters.length?out:chapters;})("
+        + json.dumps(chapters, ensure_ascii=False)
+        + ")"
+    )
+    out = calculate(wrapped, "")
+    result = []
+    items = out if isinstance(out, list) else str(out or "").splitlines()
+    base = (rows[0][1] if rows else "") or ""
+    for item in items:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            url = str(item.get("url") or "").strip()
+        else:
+            name, _, url = str(item).partition("\n")
+            name, url = name.strip(), url.strip()
+        if name and url:
+            result.append((name, clean(urljoin(base, url))))
+    return result
 
 
 def info_root(doc, parsed):
@@ -314,10 +350,12 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         ) + (" · 独立目录" if href else " · 同页目录")
     if stage == 2:
         chapters = (
-            links(page, parsed, TOC)
+            links(page, parsed, TOC, single=not parsed.get("formatJs"))
             if {"chapterList", "chapterName"} <= parsed.keys()
             else []
         )
+        if parsed.get("formatJs"):
+            chapters = format_toc(parsed["formatJs"], chapters)
         if not chapters:
             if parsed.get("chapterList") and select(
                 doc, parsed["chapterList"], limit=1

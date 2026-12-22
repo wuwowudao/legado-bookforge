@@ -19,7 +19,10 @@
 - 脚本规则不再一律判「不支持」：新增宿主回环，脚本里的 `java.ajax`/`get`/`post` 走本工具已有的受限抓取，`java.t2s`/`s2t` 交给 OpenCC；同时补上 `getElements`、`md5Encode`、`base64*`、`timeFormat`、`randomUUID`，并把 `cookie.*` 当作无状态空实现。
 - 支持书源的 `jsLib` 脚本库，取字段时先加载库再执行规则脚本。
 - 脚本里的 `org.jsoup.Jsoup.parse(html).select(css)` 通过宿主用 BeautifulSoup 求值，返回文本和属性；`Packages.org.jsoup` 同样指向这个实现。
-- 脚本预算调整：单入口脚本数上限 20→60，宿主调用上限 24 次（网络请求不超过 6 次），JS 时间 0.3s→1.0s、内存 48MB→96MB。
+- 脚本预算调整：单入口脚本数上限 20→60，宿主调用上限 32 次（网络请求不超过 6 次），JS 时间 0.3s→1.0s、内存 48MB→96MB。
+- JSONPath 支持过滤表达式，例如 `$[?(@.category != '文学')]`；仍限制长度和复杂度。
+- 支持 `ruleToc.formatJs`：脚本可以改写章节数组来决定顺序，返回结果再取首章。
+- 搜索 POST 不再要求地址里出现字面量 `key`：只要展开后的请求体里带有关键词（含 URL 编码形式），同站 POST 就放行。
 
 
 ## v0.2.0 · 安卓版
