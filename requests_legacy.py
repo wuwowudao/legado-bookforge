@@ -2,7 +2,7 @@
 
 import json
 import re
-from urllib.parse import quote_plus, unquote_plus, urljoin, urlsplit
+from urllib.parse import quote, quote_plus, unquote_plus, urljoin, urlsplit
 
 import pyjson5
 
@@ -179,10 +179,21 @@ def make_request(raw, mode):
         body = None
         if method == "POST":
             data = opts.get("body", "")
+            key = str(current.get().env.get("key") or "")
+            try:
+                probe = expand(str(data), static=ctx.static)
+            except Problem:
+                probe = str(data)
             if (
                 mode != "搜索"
                 or urlsplit(url).hostname != urlsplit(base).hostname
-                or not re.search(r"\bkey2?\b", raw)
+                or (
+                    key
+                    and key not in probe
+                    and quote(key) not in probe
+                    and quote_plus(key) not in probe
+                    and "{{key" not in str(data)
+                )
             ):
                 raise Unsupported("仅支持同站、包含关键词的搜索 POST")
             if re.search(

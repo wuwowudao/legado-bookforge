@@ -112,13 +112,25 @@ def substitute(text, rule):
 
 @lru_cache(384)
 def json_path(expr):
-    if (
-        len(expr) > 300
-        or expr.count("..") > 1
-        or not re.fullmatch(r"""[\w$.\[\]*:"' -]+""", expr)
-        or expr.count("*") > 4
-    ):
-        raise Unsupported("JSONPath 暂支持字段、数组、通配符和切片")
+    plain = (
+        len(expr) <= 300
+        and expr.count("..") <= 1
+        and re.fullmatch(r"""[\w$.\[\]*:"' -]+""", expr)
+        and expr.count("*") <= 4
+    )
+    if not plain:
+        # 过滤表达式（$[?(@.x != 'y')]）交给 ext 解析器，仍然限制长度和复杂度。
+        if (
+            len(expr) > 240
+            or expr.count("?") > 3
+            or "\\" in expr
+            or re.search(r"[{};`]|length\(|sub\(|#", expr)
+        ):
+            raise Unsupported("JSONPath 暂支持字段、数组、通配符、切片和简单过滤")
+        try:
+            return compile_jsonpath(expr)
+        except Exception:
+            raise Unsupported("JSONPath 过滤表达式不支持") from None
     try:
         return compile_jsonpath(
             expr.replace(".*", "[*]") if re.search(r"(?<!\.)\.\*$", expr) else expr
@@ -229,10 +241,10 @@ def parse_css(path, field):
             r":gt\((\d+)\)", lambda m: ":nth-child(n+" + str(int(m[1]) + 2) + ")", piece
         )
         if (
-            len(piece) > 310
-            or piece.count(" ") > 18
-            or piece.count("(") > 5
-            or piece.count(",") > 9
+            len(piece) > 700
+            or piece.count(" ") > 24
+            or piece.count("(") > 14
+            or piece.count(",") > 12
             or piece.lower().count(":has(") > 1
             or re.search(r":(?:is|where)\(|[{}]", piece, re.IGNORECASE)
         ):
