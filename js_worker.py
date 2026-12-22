@@ -3,7 +3,10 @@
 import json
 import sys
 
-import quickjs
+try:
+    import quickjs
+except ImportError:  # 安卓端用 WebView 沙箱，不打包 quickjs
+    quickjs = None
 
 
 RUNTIME = r"""
@@ -193,6 +196,8 @@ RUNTIME = r"""
 
 
 def run():
+    if quickjs is None:
+        raise RuntimeError("quickjs 不可用")
     if sys.platform.startswith("linux"):
         import resource
 
@@ -212,5 +217,5 @@ def run():
 if __name__ == "__main__":
     try:
         sys.stdout.buffer.write(run().encode("utf-8"))
-    except (quickjs.JSException, ValueError, RuntimeError, MemoryError, TypeError):
+    except Exception:
         sys.exit(2)
