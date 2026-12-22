@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fetch import Problem, Reader
+from fetch import FetchTimeout, Problem, Reader
 
 
 class Unsupported(Problem):
@@ -154,6 +154,8 @@ def _script_fetch(url, body, ctx):
             dest, doc = reader(target)
         else:
             dest, doc = reader(Request(target, body.encode("utf-8")))
+    except FetchTimeout:
+        raise
     except Problem as exc:
         raise Unsupported(f"脚本请求失败：{exc}") from None
     if isinstance(doc, str):
@@ -195,7 +197,7 @@ def calculate(script, result=""):
     if not ctx or ctx.static:
         raise Unsupported("动态规则需在联网检验时求值")
     ctx.js_count += 1
-    if ctx.js_count > 60:
+    if ctx.js_count > 150:
         raise Unsupported("单入口脚本次数超过上限")
     if ctx.js_lib:
         check_script(ctx.js_lib)

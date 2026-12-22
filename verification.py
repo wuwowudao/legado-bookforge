@@ -197,9 +197,9 @@ def compile_rules(source, listing, ctx, opts):
             )
         )
     if opts["category"] and kind != 3:
-        stages.append(("ruleToc", (*TOC, "isVolume")))
+        stages.append(("ruleToc", (*TOC, "isVolume", "nextTocUrl")))
     if opts["content"] and kind != 3:
-        stages.append(("ruleContent", ("content",)))
+        stages.append(("ruleContent", ("content", "nextContentUrl")))
     compiled = []
     for stage, (group, keys) in enumerate(stages):
         ctx.update(stage=stage, rule=group)
@@ -223,6 +223,13 @@ def compile_rules(source, listing, ctx, opts):
                 raw = raw.removeprefix("-").removeprefix("+")
             if k in LINK_FIELDS:
                 raw = strip_link_options(raw)
+            if k in ("nextTocUrl", "nextContentUrl"):
+                # 分页是附加能力：规则不支持时按单页检验，不因此整源判不支持。
+                try:
+                    parsed[k] = parse(raw, True)
+                except Unsupported:
+                    continue
+                continue
             parsed[k] = parse(raw, k not in ("bookList", "chapterList", "init"))
         if stage == 2:
             fmt = string(rule, "formatJs")
@@ -300,6 +307,73 @@ def matches_detail_url(base, pattern):
         raise Unsupported("无法执行详情网址匹配规则") from None
 
 
+MAX_PAGES = 4
+
+
+def next_link(doc, rule, base):
+    """按 nextTocUrl / nextContentUrl 规则取下一页地址。"""
+    link = value(doc, rule).strip()
+    if not link:
+        return ""
+    try:
+        return clean(urljoin(base, link))
+    except Problem:
+        return ""
+
+
+def extend_toc(chapters, parsed, base, doc, ctx):
+    read = ctx.get("read")
+    if not read:
+        return chapters
+    seen = {url for _, url in chapters}
+    url, page = base, doc
+    for _ in range(MAX_PAGES):
+        link = next_link(page, parsed["nextTocUrl"], url)
+        if not link or link in seen:
+            break
+        seen.add(link)
+        try:
+            dest, next_doc = read(link)
+        except Problem:
+            break
+        if not isinstance(next_doc, BeautifulSoup):
+            break
+        rows = links((dest, next_doc), parsed, TOC, single=False)
+        if not rows:
+            break
+        chapters.extend(rows)
+        url, page = dest, next_doc
+    return chapters
+
+
+def extend_content(content, parsed, base, doc, ctx):
+    read = ctx.get("read")
+    if not read:
+        return content
+    seen = {base}
+    url, page = base, doc
+    parts = [content]
+    for _ in range(MAX_PAGES):
+        link = next_link(page, parsed["nextContentUrl"], url)
+        if not link or link in seen:
+            break
+        seen.add(link)
+        try:
+            dest, next_doc = read(link)
+        except Problem:
+            break
+        if not isinstance(next_doc, BeautifulSoup):
+            break
+        part = substitute(
+            value(next_doc, parsed["content"], True), parsed.get("replaceRegex")
+        ).strip()
+        if not part:
+            break
+        parts.append(part)
+        url, page = dest, next_doc
+    return "\n".join(parts)
+
+
 def apply_stage(stage, page, parsed, kind, ctx, source):
     base, doc = page
     if stage == 0:
@@ -354,6 +428,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
             if {"chapterList", "chapterName"} <= parsed.keys()
             else []
         )
+        if parsed.get("nextTocUrl"):
+            chapters = extend_toc(chapters, parsed, base, doc, ctx)
         if parsed.get("formatJs"):
             chapters = format_toc(parsed["formatJs"], chapters)
         if not chapters:
@@ -371,6 +447,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
     ).strip()
     if not content:
         raise Mismatch("首章内容为空")
+    if parsed.get("nextContentUrl"):
+        content = extend_content(content, parsed, base, doc, ctx)
     if kind in (1, 2, 4):
         return None, "首章已提取媒体内容，未测试播放或显示"
     return None, f"首章正文非空 · {len(content)} 字"
@@ -434,6 +512,7 @@ def execute(source, key, read, ctx, opts):
     if read is None:
         return
     previous_page = None
+    ctx["read"] = read
     for stage, (group, parsed) in enumerate(compiled):
         field = ("bookList", "name", "chapterList", "content")[stage]
         rule = section(source, group)

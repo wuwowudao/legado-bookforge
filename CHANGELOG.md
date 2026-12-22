@@ -23,6 +23,8 @@
 - JSONPath 支持过滤表达式，例如 `$[?(@.category != '文学')]`；仍限制长度和复杂度。
 - 支持 `ruleToc.formatJs`：脚本可以改写章节数组来决定顺序，返回结果再取首章。
 - 搜索 POST 不再要求地址里出现字面量 `key`：只要展开后的请求体里带有关键词（含 URL 编码形式），同站 POST 就放行。
+- 支持目录分页 `ruleToc.nextTocUrl` 与正文多页 `ruleContent.nextContentUrl`：各最多再取 4 页，仍受单站请求上限与超时约束。
+- README 补充脚本能力、分页支持与剩余限制的说明。
 
 
 ## v0.2.0 · 安卓版

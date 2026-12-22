@@ -110,7 +110,7 @@ python .devcontainer/smoke.py
 
 ## 范围
 
-制作页通过公开 GET 网页推断静态规则。独立检验支持公开 GET、同站搜索 POST、CSS、XPath、JSONPath、常见正则、组合、变量和隔离 JavaScript 计算。脚本支持书源的 `jsLib`，可通过宿主回环调用 `java.ajax`/`get`/`post`（仍走本工具的限制：只访问公开地址、限制大小和次数）、`java.t2s`/`s2t`、`java.getElements`、`java.md5Encode`、`java.base64*`、`java.timeFormat` 等；`org.jsoup.Jsoup.parse(...).select(...)` 由宿主用 BeautifulSoup 求值，`cookie.*` 是无状态空实现；JSONPath 支持过滤表达式，`ruleToc.formatJs` 可以改写章节顺序，脚本拼出的同站搜索 POST 只要请求体里带关键词就放行。单次检验或批量预检的 HTTP 请求体上限为 1 MB。JSON 文件在浏览器解析后按需提交。自动修复适用于部分 HTML 选择器。仍未支持需要 WebView 动态渲染、`Packages` 里的任意 Java 类、鉴权或客户端专用接口的规则，这些需在兼容的阅读客户端复核。检验通过只能说明本次取样成功，不能保证脚本安全或全书可读。
+制作页通过公开 GET 网页推断静态规则。独立检验支持公开 GET、同站搜索 POST、CSS、XPath、JSONPath、常见正则、组合、变量和隔离 JavaScript 计算。脚本支持书源的 `jsLib`，可通过宿主回环调用 `java.ajax`/`get`/`post`（仍走本工具的限制：只访问公开地址、限制大小和次数）、`java.t2s`/`s2t`、`java.getElements`、`java.md5Encode`、`java.base64*`、`java.timeFormat` 等；`org.jsoup.Jsoup.parse(...).select(...)` 由宿主用 BeautifulSoup 求值，`cookie.*` 是无状态空实现；JSONPath 支持过滤表达式，`ruleToc.formatJs` 可以改写章节顺序，脚本拼出的同站搜索 POST 只要请求体里带关键词就放行；目录分页（`nextTocUrl`）和正文多页（`nextContentUrl`）各会续取最多 4 页。单次检验或批量预检的 HTTP 请求体上限为 1 MB。JSON 文件在浏览器解析后按需提交。自动修复适用于部分 HTML 选择器。仍未支持需要 WebView 动态渲染、`Packages` 里的任意 Java 类、鉴权或客户端专用接口的规则，这些需在兼容的阅读客户端复核。检验通过只能说明本次取样成功，不能保证脚本安全或全书可读。
 
 服务默认只监听本机，无用户认证。请勿直接部署到公网。仅允许 HTTP(S) 常用端口，限制重定向、单页大小、请求数与耗时。使用代理时请确保代理执行内网隔离。遵守目标站点的使用条款和访问限制。
 
