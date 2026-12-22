@@ -73,7 +73,7 @@ class BatchTest(unittest.TestCase):
     def test_offline_preflight_and_unsupported(self):
         unsupported = deepcopy(self.draft)
         unsupported["ruleContent"]["content"] = (
-            "@js:java.ajax('https://books.example.org')"
+            "@js:Packages.java.io.File('/etc/passwd').exists()"
         )
         batch.write_json(self.inputs / "sample.json", [None, self.draft, unsupported])
         with patch("verification.Reader") as reader:

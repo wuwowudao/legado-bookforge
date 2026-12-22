@@ -3,43 +3,207 @@
 import json
 import sys
 
+import quickjs
 
-RUNTIME = """
+
+RUNTIME = r"""
     (() => {
       const job = __job;
       delete globalThis.__job;
       const {input, script, env, vars, base} = job;
+      const host = job.host || {};
       const toJSON = JSON.stringify;
-      const source = { key:base, bookSourceUrl:base, getKey:()=>base, getVariable:()=>get('_source'), setVariable:v=>put('_source',v) };
       const get = k => vars[k] ?? '';
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
-      Object.assign(globalThis, env, {result:input, source, src:env.src || input,
-          java:{getString:k=>env.extracted?.[k]??"",log:noop,toast:noop,longToast:noop,encodeURI:encodeURIComponent,get,put},
-          console:{log:noop}, cache:{get,put}});
-      if (Array.isArray(input)) Object.defineProperty(input,'toArray',{value:()=>input});
-      const value = (0,eval)(script);
-      const out = toJSON([value ?? "",vars]);
-      if (out.length>1100000) throw Error('size');
+      const source = {key: base, bookSourceUrl: base, getKey: () => base,
+          getVariable: () => get('_source'), setVariable: v => put('_source', v)};
+
+      // 宿主调用：命中缓存就返回，未命中抛出一次性请求，由外层补齐后重跑。
+      const call = (kind, payload) => {
+        const key = kind + "\u0000" + payload;
+        if (Object.prototype.hasOwnProperty.call(host, key)) return host[key];
+        throw new Error("__HOST__" + toJSON({kind: kind, payload: payload}));
+      };
+
+      const utf8 = s => {
+        const out = [];
+        for (const ch of String(s)) {
+          let c = ch.codePointAt(0);
+          if (c < 0x80) out.push(c);
+          else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+          else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+          else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+        }
+        return out;
+      };
+      const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      const b64encode = text => {
+        const bytes = utf8(text);
+        let out = "";
+        for (let i = 0; i < bytes.length; i += 3) {
+          const a = bytes[i], b = bytes[i+1], c = bytes[i+2];
+          out += B64[a >> 2] + B64[((a & 3) << 4) | ((b ?? 0) >> 4)];
+          out += b === undefined ? "=" : B64[((b & 15) << 2) | ((c ?? 0) >> 6)];
+          out += c === undefined ? "=" : B64[c & 63];
+        }
+        return out;
+      };
+      const b64decode = text => {
+        const clean = String(text).replace(/[^A-Za-z0-9+/]/g, "");
+        const bytes = [];
+        for (let i = 0; i < clean.length; i += 4) {
+          const n = (B64.indexOf(clean[i]) << 18) | (B64.indexOf(clean[i+1]) << 12) |
+                    ((B64.indexOf(clean[i+2]) & 63) << 6) | (B64.indexOf(clean[i+3]) & 63);
+          bytes.push((n >> 16) & 255, (n >> 8) & 255, n & 255);
+        }
+        let out = "";
+        for (let i = 0; i < bytes.length;) {
+          const b = bytes[i];
+          if (b < 0x80) { out += String.fromCharCode(b); i += 1; }
+          else if (b < 0xe0) { out += String.fromCharCode(((b & 31) << 6) | (bytes[i+1] & 63)); i += 2; }
+          else if (b < 0xf0) { out += String.fromCharCode(((b & 15) << 12) | ((bytes[i+1] & 63) << 6) | (bytes[i+2] & 63)); i += 3; }
+          else {
+            const c = (((b & 7) << 18) | ((bytes[i+1] & 63) << 12) | ((bytes[i+2] & 63) << 6) | (bytes[i+3] & 63)) - 0x10000;
+            out += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
+            i += 4;
+          }
+        }
+        return out;
+      };
+      const md5 = text => {
+        const bytes = utf8(text), s = [7,12,17,22,5,9,14,20,4,11,16,23,6,10,15,21];
+        const K = [], M = [];
+        for (let i = 0; i < 64; i++) K.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0);
+        let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+        const data = bytes.slice();
+        const bitLen = bytes.length * 8;
+        data.push(0x80);
+        while (data.length % 64 !== 56) data.push(0);
+        for (let i = 0; i < 8; i++) data.push((bitLen / Math.pow(2, 8 * i)) & 255);
+        const rotl = (x, c) => ((x << c) | (x >>> (32 - c)));
+        for (let off = 0; off < data.length; off += 64) {
+          M.length = 0;
+          for (let i = 0; i < 16; i++) {
+            M.push(data[off+i*4] | (data[off+i*4+1] << 8) | (data[off+i*4+2] << 16) | (data[off+i*4+3] << 24));
+          }
+          let A = a0, B = b0, C = c0, D = d0;
+          for (let i = 0; i < 64; i++) {
+            let F, g;
+            if (i < 16) { F = (B & C) | (~B & D); g = i; }
+            else if (i < 32) { F = (D & B) | (~D & C); g = (5*i + 1) % 16; }
+            else if (i < 48) { F = B ^ C ^ D; g = (3*i + 5) % 16; }
+            else { F = C ^ (B | ~D); g = (7*i) % 16; }
+            F = (F + A + K[i] + M[g]) | 0;
+            A = D; D = C; C = B;
+            B = (B + rotl(F, s[(i >> 4) * 4 + (i % 4)])) | 0;
+          }
+          a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+        }
+        const hex = n => { let out = ""; for (let i = 0; i < 4; i++) out += ((n >> (i*8)) & 255).toString(16).padStart(2, "0"); return out; };
+        return hex(a0) + hex(b0) + hex(c0) + hex(d0);
+      };
+      const pad = n => String(n).padStart(2, "0");
+      const timeFormat = t => {
+        const d = new Date(Number(t) || Date.now());
+        return d.getFullYear() + "/" + pad(d.getMonth() + 1) + "/" + pad(d.getDate()) + " " +
+               pad(d.getHours()) + ":" + pad(d.getMinutes());
+      };
+
+      // org.jsoup：选择交给宿主（bs4），这里只做一层薄壳。
+      const el = (data) => ({
+        text: () => data.text, toString: () => data.text,
+        attr: k => (data.attrs && data.attrs[k] != null ? String(data.attrs[k]) : ""),
+        html: () => data.html, outerHtml: () => data.outerHtml,
+        select: sel => collection(JSON.parse(call("select", toJSON({html: data.outerHtml, css: String(sel)})))),
+        tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
+      });
+      const collection = (rows) => {
+        const list = rows.map(el);
+        const out = {
+          size: () => list.length, length: list.length,
+          get: i => list[i] ?? el({text: "", html: "", outerHtml: "", attrs: {}}),
+          first: () => out.get(0), last: () => out.get(list.length - 1),
+          text: () => list.map(x => x.text()).join(" ").replace(/\s+/g, " ").trim(),
+          html: () => list.map(x => x.html()).join(""),
+          outerHtml: () => list.map(x => x.outerHtml()).join(""),
+          attr: k => (list.length ? list[0].attr(k) : ""),
+          eachText: () => list.map(x => x.text()),
+          toArray: () => list,
+          forEach: fn => list.forEach(fn),
+        };
+        return out;
+      };
+      const Jsoup = {parse: html => ({
+        select: sel => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(sel)})))),
+        text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
+        body: () => ({text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()}),
+        html: () => String(html), outerHtml: () => String(html),
+      })};
+
+      const request = url => call("ajax", String(url || ""));
+      const java = {
+        getString: k => env.extracted?.[k] ?? "",
+        log: noop, toast: noop, longToast: noop,
+        encodeURI: encodeURIComponent, encodeURIComponent,
+        get, put,
+        ajax: request, get: request, connect: request,
+        post: (url, body) => call("post", toJSON([String(url || ""), String(body ?? "")])),
+        getElements: (html, css) => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)})))),
+        t2s: text => call("t2s", String(text ?? "")),
+        s2t: text => call("s2t", String(text ?? "")),
+        md5Encode: s => md5(String(s)), md5Encode16: s => md5(String(s)).slice(8, 24),
+        base64Encode: s => b64encode(String(s)),
+        base64Decode: s => b64decode(String(s)),
+        strToBase64: s => b64encode(String(s)),
+        base64DecodeToString: s => b64decode(String(s)),
+        base64DecodeBase64: s => b64decode(String(s)),
+        timeFormat: t => timeFormat(t), timeFormatUTC: t => timeFormat(t),
+        randomUUID: () => "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+          const r = Math.random() * 16 | 0;
+          return (c === "x" ? r : ((r & 3) | 8)).toString(16);
+        }),
+      };
+      const cookie = {
+        getCookie: () => "", setCookie: noop, removeCookie: noop,
+        setCookieWithExpires: noop, getHeader: () => "",
+      };
+
+      Object.assign(globalThis, env, {
+        result: input, source, src: env.src || input, java, cookie, cache: {get, put},
+        org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
+        Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}},
+        console: {log: noop, warn: noop, error: noop, info: noop},
+      });
+      if (Array.isArray(input)) Object.defineProperty(input, "toArray", {value: () => input});
+      let value;
+      try {
+        value = (0,eval)(script);
+      } catch (error) {
+        const message = String((error && error.message) || error);
+        const m = /^__HOST__(.*)$/.exec(message);
+        if (m) return toJSON({host: JSON.parse(m[1]), vars: vars});
+        throw error;
+      }
+      const out = toJSON([value ?? "", vars]);
+      if (out.length > 1100000) throw Error("size");
       return out;
     })()
     """
 
 
 def run():
-    import quickjs
-
     if sys.platform.startswith("linux"):
         import resource
 
         resource.setrlimit(resource.RLIMIT_AS, (192 * 1024**2,) * 2)
-        resource.setrlimit(resource.RLIMIT_CPU, (1, 1))
+        resource.setrlimit(resource.RLIMIT_CPU, (4, 4))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     ctx = quickjs.Context()
-    ctx.set_memory_limit(48 * 1024**2)
+    ctx.set_memory_limit(96 * 1024**2)
     ctx.set_max_stack_size(512 * 1024)
-    ctx.set_time_limit(0.15)
+    ctx.set_time_limit(1.0)
     data = json.load(sys.stdin)
     ctx.set("__job", ctx.parse_json(json.dumps(data, ensure_ascii=True)))
     return ctx.eval(RUNTIME)
