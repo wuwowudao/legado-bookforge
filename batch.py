@@ -179,6 +179,8 @@ def process(item, task, scope, key, timeout):
     ):
         return {"status": "failed", "error": "缺少有效的 bookSourceUrl"}, None
     options = {"timeout": timeout, **SCOPE[scope]}
+    if scope == "阅读默认":
+        options["skipEmptySearch"] = False
     if (
         scope == "按已有入口"
         and not str(item.get("searchUrl") or "").strip()

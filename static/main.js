@@ -782,7 +782,7 @@ function render() {
       busy || (!discoveryScope && (!only || !checks.search.checked));
     $("noticeText").textContent = discoveryScope
       ? "已筛出 " + only + " 个仅有发现入口的书源。"
-      : only + " 个书源只有发现入口，勾选搜索会报错。";
+      : only + " 个书源只有发现入口，勾选搜索会自动跳过搜索。";
     $("onlyDiscovery").textContent = discoveryScope ? "恢复全部" : "仅检验发现";
   }
   $("emptyQueue").disabled = busy || importing || !rows.length;

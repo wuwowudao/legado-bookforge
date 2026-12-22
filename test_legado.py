@@ -80,8 +80,13 @@ class LegadoTest(unittest.TestCase):
 
     def test_entry_selection_and_explore_fallback(self):
         self.source["searchUrl"] = " "
-        self.assertEqual(self.check_source()["tags"], ["搜索链接规则为空"])
+        # 严格模式仍然报缺失且不访问网站；默认则跳过搜索直接检验发现。
+        strict = self.check_source(options={"skipEmptySearch": False})
+        self.assertEqual(strict["tags"], ["搜索链接规则为空"])
         self.assertFalse(self.visits)
+        r = self.check_source()
+        self.assertEqual(r["mode"], "发现")
+        self.assertEqual(r["status"], "passed")
         self.source["ruleExplore"] = {"bookList": " "}
         r = self.check_source(options={"search": False})
         self.assertEqual(r["status"], "passed")

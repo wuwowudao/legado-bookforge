@@ -53,6 +53,26 @@ def string(obj, key, required=False):
     return v.strip()
 
 
+LINK_OPTIONS = re.compile(r",\s*\{.*\}\s*$", re.DOTALL)
+LINK_FIELDS = ("bookUrl", "chapterUrl", "tocUrl", "nextTocUrl", "nextContentUrl")
+
+
+def strip_link_options(raw):
+    """去掉书目/章节链接规则末尾的请求选项，例如 ,{"charset":"gbk"}。"""
+    return LINK_OPTIONS.sub("", raw).strip()
+
+
+def book_kind(source):
+    """书源类型；客户端允许写成字符串，这里统一换成整数。"""
+    try:
+        kind = int(source.get("bookSourceType", 0))
+    except (TypeError, ValueError):
+        raise Unsupported("暂不支持此书源类型") from None
+    if kind not in (0, 1, 2, 3, 4):
+        raise Unsupported("暂不支持此书源类型")
+    return kind
+
+
 def explore_url(raw):
     raw = script_value(raw, "/dynamic")
     if raw.startswith("["):
@@ -79,6 +99,7 @@ DEFAULTS = {
     "info": True,
     "category": True,
     "content": True,
+    "skipEmptySearch": True,
     "timeout": 180,
 }
 
@@ -146,6 +167,9 @@ def links(page, rule, names):
         if not name:
             continue
         href = value(row, rule[names[2]]) if names[2] in rule else ""
+        if href:
+            # 少数书源把请求选项写在链接结果里，地址本身在前面。
+            href = strip_link_options(href)
         if names == TOC and "isVolume" in rule:
             flag = value(row, rule["isVolume"])
             if flag.lower() not in ("", "false", "0", "null") and (
@@ -161,7 +185,7 @@ def links(page, rule, names):
 
 
 def compile_rules(source, listing, ctx, opts):
-    kind = source.get("bookSourceType", 0)
+    kind = book_kind(source)
     stages = [(listing, BOOK)]
     if opts["info"]:
         stages.append(
@@ -195,6 +219,8 @@ def compile_rules(source, listing, ctx, opts):
             if k in ("chapterList", "bookList"):
                 parsed["reverse"] = raw.startswith("-")
                 raw = raw.removeprefix("-").removeprefix("+")
+            if k in LINK_FIELDS:
+                raw = strip_link_options(raw)
             parsed[k] = parse(raw, k not in ("bookList", "chapterList", "init"))
         if stage == 3 and "content" in parsed and rule.get("replaceRegex"):
             exp = string(rule, "replaceRegex")
@@ -257,6 +283,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
             listed = "bookList" in parsed and bool(
                 select(doc, parsed["bookList"], limit=1)
             )
+            if listed:
+                raise Mismatch("书目列表匹配到元素但没有取到书名，检查书名规则")
             if (
                 ctx["mode"] == "搜索"
                 and raw
@@ -291,6 +319,10 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
             else []
         )
         if not chapters:
+            if parsed.get("chapterList") and select(
+                doc, parsed["chapterList"], limit=1
+            ):
+                raise Mismatch("目录匹配到元素但没有取到章节名，检查章节名规则")
             raise Mismatch("目录中没有可读章节")
         return chapters[0], f"首章《{chapters[0][0]}》"
     if "content" not in parsed:
@@ -346,9 +378,7 @@ def replacement(stage, pages, kind, context):
 def execute(source, key, read, ctx, opts):
     mode = ctx["mode"]
     ctx.update(stage=0, rule="入口")
-    if source.get("bookSourceType", 0) not in (0, 1, 2, 3, 4):
-        raise Unsupported("暂不支持此书源类型")
-    kind = int(source.get("bookSourceType", 0))
+    kind = book_kind(source)
     scope = current.get()
     scope.base = string(source, "bookSourceUrl")
     scope.env["baseUrl"] = scope.base
@@ -507,10 +537,17 @@ def verify(
     opts = settings(options)
     start = time.monotonic()
     original = deepcopy(source)
+    has_search = bool(str(source.get("searchUrl") or "").strip())
+    has_explore = bool(str(source.get("exploreUrl") or "").strip())
     modes = []
-    if opts["search"]:
+    # 只有发现入口的书源是常见写法：勾选搜索时不因此整源判失败，
+    # 但「阅读默认」这类严格校验可以关掉以免掩盖缺失的搜索入口。
+    if opts["search"] and (
+        has_search
+        or not (opts["skipEmptySearch"] and opts["discovery"] and has_explore)
+    ):
         modes.append("搜索")
-    if opts["discovery"] and str(source.get("exploreUrl") or "").strip():
+    if opts["discovery"] and has_explore:
         modes.append("发现")
     if not modes:
         return {
