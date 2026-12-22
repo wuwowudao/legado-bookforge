@@ -209,7 +209,7 @@ def compile_rules(source, listing, ctx, opts):
             and rule.get("preUpdateJs")
             or stage == 3
             and rule.get("content")
-            and any(rule.get(k) for k in ("webJs", "sourceRegex", "imageDecode"))
+            and rule.get("imageDecode")
         ):
             raise Unsupported(f"{group} 需要脚本或动态提取")
         parsed = {}
@@ -235,6 +235,10 @@ def compile_rules(source, listing, ctx, opts):
             fmt = string(rule, "formatJs")
             if fmt:
                 parsed["formatJs"] = fmt
+        if stage == 3:
+            web_js = string(rule, "webJs")
+            if web_js:
+                parsed["webJs"] = web_js
         if stage == 3 and "content" in parsed and rule.get("replaceRegex"):
             exp = string(rule, "replaceRegex")
             if not exp.startswith("##"):
@@ -439,6 +443,16 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 raise Mismatch("目录匹配到元素但没有取到章节名，检查章节名规则")
             raise Mismatch("目录中没有可读章节")
         return chapters[0], f"首章《{chapters[0][0]}》"
+    if parsed.get("webJs"):
+        from fetch import web_view
+
+        try:
+            text = web_view(base, parsed["webJs"]).strip()
+        except Problem as exc:
+            raise Unsupported(str(exc)) from None
+        if not text:
+            raise Mismatch("首章内容为空")
+        return None, f"首章正文非空 · {len(text)} 字（WebView）"
     if "content" not in parsed:
         ctx["linkOnly"] = True
         return None, "正文规则为空，按阅读使用章节链接，未请求正文"

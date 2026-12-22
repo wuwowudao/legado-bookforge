@@ -25,6 +25,7 @@
 - 搜索 POST 不再要求地址里出现字面量 `key`：只要展开后的请求体里带有关键词（含 URL 编码形式），同站 POST 就放行。
 - 支持目录分页 `ruleToc.nextTocUrl` 与正文多页 `ruleContent.nextContentUrl`：各最多再取 4 页，仍受单站请求上限与超时约束。
 - README 补充脚本能力、分页支持与剩余限制的说明。
+- 安卓端新增 WebView 渲染：`ruleContent.webJs` 交给系统 WebView 执行后取正文，桌面端遇到这类规则会提示改在安卓 App 内检验。
 
 
 ## v0.2.0 · 安卓版
