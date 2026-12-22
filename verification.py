@@ -381,6 +381,10 @@ def execute(source, key, read, ctx, opts):
     kind = book_kind(source)
     scope = current.get()
     scope.base = string(source, "bookSourceUrl")
+    lib = string(source, "jsLib")
+    if len(lib) > 60000:
+        raise Unsupported("脚本库过长")
+    scope.js_lib = lib
     scope.env["baseUrl"] = scope.base
     listing, url, key = prepare(source, key, mode)
     extra = headers(source.get("safeHeaders"), scope.base)

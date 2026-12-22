@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import quote_plus
 
+from bs4 import BeautifulSoup
+
 from fetch import Reader, Request
 from test_engine import DETAIL, HOME, LIST
 from verification import verify
@@ -152,9 +154,9 @@ class CompatibilityTest(unittest.TestCase):
         }
         self.assertIn("27 字", self.passes()["steps"][-1]["note"])
         for script in [
-            "java.ajax('https://example.org/')",
-            "Packages.org.jsoup.Jsoup.parse(result)",
+            "Packages.java.io.File('/etc/passwd').exists()",
             "cookie.getKey('x')",
+            "eval('1+1')",
         ]:
             self.source["ruleContent"] = {"content": "@js:" + script}
             self.assertEqual(
@@ -220,6 +222,7 @@ class CompatibilityTest(unittest.TestCase):
             self.assertEqual(network.call_count, 2)
 
     def test_preflight_overlap_and_public_site_access(self):
+        # 预检不联网、不跑脚本：带 java.ajax 的发现入口只能标为待检。
         self.source["exploreUrl"] = "@js:java.ajax('https://books.example.org')"
         with (
             patch("verification.Reader", side_effect=AssertionError),
@@ -228,10 +231,9 @@ class CompatibilityTest(unittest.TestCase):
             report = verify(self.source, preflight=True, explain=True)
         self.assertEqual(report["status"], "pending")
         self.assertEqual(
-            [part["status"] for part in report["branches"]], ["ready", "unsupported"]
+            [part["status"] for part in report["branches"]], ["ready", "ready"]
         )
         self.assertNotIn("respondTime", report)
-        self.assertEqual(self.verify()["status"], "unsupported")
 
     def test_js_functions_and_bounded_conversion(self):
         self.source["ruleContent"] = {"content": "@js:(function(){return '一二三'})()"}
@@ -289,3 +291,57 @@ class CompatibilityTest(unittest.TestCase):
         self.assertEqual(len(self.visits), 2)
         self.assertEqual(self.visits[0].method, "POST")
         self.assertEqual(self.visits[1], HOME + "novel/a")
+
+
+class HostScriptTest(unittest.TestCase):
+    """脚本里的 java.ajax / Jsoup / t2s 通过宿主回环执行，仍然受限。"""
+
+    HOME = "https://books.example.org/"
+    PAGES = {
+        "https://books.example.org/find?q=%E6%88%91%E7%9A%84": '<div class="book-list"><a href="/novel/1">春天</a></div>',
+        "https://books.example.org/novel/1": '<h1>春天</h1><div class="chapters"><a href="a">第一章</a></div>',
+        "https://books.example.org/novel/a": '<div id="content">' + "甲" * 80 + "</div>",
+    }
+
+    def read(self, url):
+        return url, BeautifulSoup(self.PAGES[url], "html.parser")
+
+    def source(self, content):
+        return {
+            "bookSourceName": "脚本",
+            "bookSourceUrl": self.HOME,
+            "searchUrl": "/find?q={{key}}",
+            "ruleSearch": {"bookList": ".book-list a", "name": "text", "bookUrl": "href"},
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {"chapterList": ".chapters a", "chapterName": "text", "chapterUrl": "href"},
+            "ruleContent": {"content": content},
+        }
+
+    def run_check(self, content, fetch_body=None):
+        class FakeReader:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __call__(self, target):
+                return "https://books.example.org/extra", fetch_body
+
+        with (
+            patch("verification.Reader", return_value=self.read),
+            patch("rule_context.Reader", FakeReader),
+        ):
+            return verify(self.source(content), options={"discovery": False})
+
+    def test_java_ajax_uses_bounded_fetch(self):
+        body = '<div id="content">' + "外" * 60 + "</div>"
+        result = self.run_check("@js:java.ajax('https://books.example.org/extra')", body)
+        self.assertEqual(result["status"], "passed", result)
+
+    def test_jsoup_select_through_host(self):
+        script = (
+            "@js:(function(){var d=org.jsoup.Jsoup.parse("
+            "'<div id=\"x\">正文内容在这里</div>');return d.select('#x').text()})()"
+        )
+        self.assertEqual(self.run_check(script)["status"], "passed")
+
+    def test_t2s_conversion(self):
+        self.assertEqual(self.run_check("@js:java.t2s('繁體中文測試')")["status"], "passed")
