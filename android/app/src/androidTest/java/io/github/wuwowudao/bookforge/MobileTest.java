@@ -65,10 +65,14 @@ public class MobileTest {
             eval(activity, "$('verify').click();$('paste').click();"
                 + "$('jsonText').value=JSON.stringify([{bookSourceName:'春', bookSourceUrl:'https://books.example.org/',"
                 + "exploreUrl:'书目::https://books.example.org/',ruleExplore:{bookList:'.books a',name:'text',bookUrl:'href'},"
-                + "ruleToc:{chapterList:'.chapters a',chapterName:'text',chapterUrl:'href'},"
-                + "ruleContent:{content:'#content@text'}}]);$('parse').click();"
+                + "jsLib:'function title(){return 1}',loginUrl:'/private',"
+                + "ruleToc:{chapterList:'.chapters a',chapterName:'text',chapterUrl:'href',nextTocUrl:'a@href'},"
+                + "ruleContent:{content:'#content@text',nextContentUrl:'.next@href'}}]);$('parse').click();"
                 + "$('onlyDiscovery').click();$('preflight').click()");
             waitFor(activity, "!busy && rows.length===1 && rows[0].preflight && rows[0].status==='pending'");
+            assertEquals("true", eval(activity, "(() => {const s=requestFor(rows[0],false,[]).source;"
+                + "return !!s.jsLib && !s.loginUrl && s.ruleToc.nextTocUrl==='a@href'"
+                + " && s.ruleContent.nextContentUrl==='.next@href'})()"));
             waitFor(activity, "document.documentElement.scrollWidth <= innerWidth+1");
         }
     }

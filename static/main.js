@@ -33,7 +33,7 @@ const states = {
   passed: "已通过",
   fixed: "已修复",
   failed: "未通过",
-  unsupported: "不支持",
+  unsupported: "待复核",
   running: "处理中",
   waiting: "排队中",
 };
@@ -118,7 +118,7 @@ $("help").onclick = () =>
     `
 <h3>1. 单独制作</h3><p>每行输入一个公开书目网址，每批最多 50 个。填写书名时会识别 GET 搜索表单，也可输入带 {{key}} 的搜索模板。制作只采集首章样本并分类。可导出草稿，或点「加入检验」把当前筛选范围内的制作结果加入待检列表。</p>
 <h3>2. 导入已有书源</h3><p>「书源检验」支持上传或粘贴阅读 3.0 JSON。可导入单个对象、数组或多个文件，内容完全相同的记录自动去重。上传后不会自动请求站点。任务完成后书源与结果保存在本机，请勿导入含密钥或登录凭据的文件。</p>
-<h3>3. 开始检验</h3><p>「仅预检规则」检查待检和不支持的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，单源超时 180 秒。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
+<h3>3. 开始检验</h3><p>「仅预检规则」检查待检验和待复核的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，单源超时 180 秒。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
 <p>支持公开 GET、同站搜索 POST、CSS、XPath、常用 JSONPath、正则、变量与部分 JavaScript。脚本在独立进程内计算，不能直接联网或读取本地文件。需要安卓接口、登录或 WebView 的书源可点「阅读客户端复检」。</p>
 <h3>4. 修复与导出</h3><p>默认按原规则检验。开启自动修复时，在提取失败后尝试更换选择器，并在本次页面上复检。还可在详情里修改 JSON 后重新检验。「导出书源」仅包含当前筛选范围内已通过或已修复的书源。「导出报告」会记录当前范围内每项的状态、检验步骤和失败原因。请仅使用你信任的书源，网页抽检不能保证客户端可用或脚本安全。</p>`,
   );
@@ -274,7 +274,9 @@ function tagsOf(r) {
     if (r.tags)
       tags.unshift(
         ...r.tags.map((t) =>
-          t === "暂不支持" && r.status === "pending" ? "部分入口待复核" : t,
+          t === "暂不支持"
+            ? r.status === "pending" ? "部分入口待复核" : "需客户端复核"
+            : t,
         ),
       );
     if (r.timeout) tags.push("⏳ 校验超时");
@@ -726,6 +728,8 @@ function summary(r) {
       .map((x) => x.mode);
     return "待联网 · " + good.join("、") + (r.error ? "　" + r.error : "");
   }
+  if (r.status === "unsupported" && !r.deviceAt)
+    return (r.preflight ? "预检未能判断，未访问站点" : "工坊未能完成检验") + " · " + r.error;
   if (r.error) return r.error;
   if (r.branches)
     return (
@@ -837,7 +841,7 @@ function stepsHTML(r) {
     (r.steps || [])
       .map(
         (s) =>
-          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "不支持" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
+          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "待复核" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
       )
       .join("") || (r.error ? `<p>${safe(r.error)}</p>` : "")
   );
@@ -875,6 +879,7 @@ $("list").onclick = (e) => {
      ${chips(tagsOf(r))}
      ${r.deviceAt ? "<p>阅读客户端回执 · " + safe(new Date(r.deviceAt).toLocaleString("zh-CN")) + "<br>按手机端设置执行，重新检验将使用网页端。</p>" : ""}
      ${technicalSummary(r)}
+     ${r.status === "unsupported" && !r.deviceAt ? "<p>工坊无法完整执行这条规则。书源在阅读中仍可能正常使用，可用「阅读客户端复检」核对。</p>" : ""}
      ${r.preflight ? "<p>规则预检已结束，未请求目标站点。</p>" : ""}
      ${r.options ? `<p>校验项目　${safe(checkScope(r.options))}<br>单源超时　${r.options.timeout} 秒${r.durationMs != null ? "　·　耗时 " + r.durationMs + " ms" : ""}${r.key ? "<br>搜索词　" + safe(r.key) : ""}</p>` : ""}
      ${r.status === "fixed" ? "<p>新规则已按所有选定入口复检。</p>" : ""}
@@ -966,11 +971,13 @@ const fields = {
     "preUpdateJs",
     "isVolume",
     "formatJs",
+    "nextTocUrl",
   ],
   ruleContent: [
     "content",
     "replaceRegex",
     "webJs",
+    "nextContentUrl",
     "sourceRegex",
     "imageDecode",
   ],
@@ -1123,6 +1130,11 @@ function requestFor(r, repair, rules) {
     "exploreUrl",
   ])
     source[k] = r.input[k];
+  // Do not upload a library the engine will reject, or execute a truncated copy.
+  const lib = typeof r.input.jsLib === "string" ? r.input.jsLib.trim() : r.input.jsLib;
+  if (typeof lib === "string" && (lib.length > 120000 || [...lib].length > 60000))
+    source.jsLibTooLong = true;
+  else if (lib) source.jsLib = lib;
   if (r.input.header) {
     try {
       const raw =
@@ -1243,6 +1255,26 @@ function finish(r, data) {
   }
   progress.done++;
 }
+// Both Flask and the Android bridge enforce the same UTF-8 payload limit.
+function* preflightGroups(items, repair, rules) {
+  const encoder = new TextEncoder();
+  let group = [], payload = [], bytes = 2;
+  for (const row of items) {
+    const request = requestFor(row, repair, rules);
+    const size = encoder.encode(JSON.stringify(request)).length;
+    if (group.length && (group.length === 40 || bytes + 1 + size > 1024 * 1024)) {
+      yield { group, payload };
+      group = [];
+      payload = [];
+      bytes = 2;
+    }
+    bytes += size + (group.length ? 1 : 0);
+    group.push(row);
+    payload.push(request);
+  }
+  if (group.length) yield { group, payload };
+}
+
 async function batch(items, repair, rules = [], preview = false) {
   if (!items.length || busy || importing) return;
   if (checking() && !$("checkTimeout").reportValidity()) return;
@@ -1269,12 +1301,12 @@ async function batch(items, repair, rules = [], preview = false) {
   // Batch structural errors locally on the server before issuing any site requests.
   if (checking() && (preview || items.length > 8)) {
     queue.length = 0;
-    for (let i = 0; i < items.length && !progress.stopped; i += 40) {
-      const group = items.slice(i, i + 40);
+    for (const { group, payload } of preflightGroups(items, repair, rules)) {
+      if (progress.stopped) break;
       try {
         const checks = await post(
           preview ? "preflight?explain=1" : "preflight",
-          group.map((r) => requestFor(r, repair, rules)),
+          payload,
         );
         if (progress.stopped) break;
         checks.forEach((result, index) =>

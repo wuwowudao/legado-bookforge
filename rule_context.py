@@ -9,8 +9,13 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 from fetch import FetchTimeout, Problem, Reader
+
+
+class ScriptFetchError(Problem):
+    pass
 
 
 class Unsupported(Problem):
@@ -27,6 +32,8 @@ class Session:
     features: set = field(default_factory=set)
     js_count: int = 0
     js_lib: str = ""
+    reader: object = None
+    mode: str = ""
 
     def __post_init__(self):
         self.env.update(
@@ -50,8 +57,10 @@ def feature(name):
 def check_script(script):
     if not script.strip() or len(script) > 24000:
         raise Unsupported("脚本为空或过长")
+    if re.search(r"\beval\s*\(", script):
+        raise Unsupported("需要动态执行代码（eval），请在阅读客户端复核")
     if re.search(
-        r"\b(?:Packages|JavaImporter|importClass|importPackage|android|javax?|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:eval|(?-i:Function)|require|import)\s*\(|^\s*throw\b",
+        r"\b(?:Packages|JavaImporter|importClass|importPackage|javax?|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:(?-i:Function)|require|import)\s*\(|^\s*throw\b",
         script,
         re.IGNORECASE,
     ):
@@ -59,15 +68,15 @@ def check_script(script):
     allowed = {
         "java": {
             "log", "toast", "longToast", "get", "put", "encodeURI", "encodeURIComponent",
-            "getString", "ajax", "get", "post", "connect", "t2s", "s2t",
+            "getString", "ajax", "ajaxAll", "webView", "startBrowserAwait", "hexDecodeToString", "post", "connect", "t2s", "s2t",
             "md5Encode", "md5Encode16", "base64Encode", "base64Decode", "strToBase64",
-            "getElements",
+            "getElements", "getElement", "getStringList", "setContent", "toNumChapter",
             "base64DecodeToString", "base64DecodeBase64", "timeFormat", "timeFormatUTC",
             "randomUUID",
         },
         "cache": {"get", "put"},
         "cookie": {"getCookie", "setCookie", "removeCookie", "setCookieWithExpires", "getHeader"},
-        "source": {"getKey", "key", "getVariable", "setVariable", "bookSourceUrl"},
+        "source": {"get", "put", "putVariable", "header", "bookSourceType", "getKey", "key", "getVariable", "setVariable", "bookSourceUrl"},
     }
     for kind, fn in re.findall(r"\b(java|cache|cookie|source)\s*\.\s*(\w+)", script):
         if fn not in allowed[kind]:
@@ -111,16 +120,26 @@ def _script_select(html, css):
 
     try:
         soup = BeautifulSoup(html, "html.parser")
-        nodes = soup.select(css)[:40]
+        nodes = soup.select(css, limit=40)
     except Exception:
         raise Unsupported("脚本里的选择器无法执行") from None
+    return element_data(nodes)
+
+
+def element_data(nodes):
     rows = []
+    size = 0
     for node in nodes:
+        outer = str(node)
+        size += len(outer)
+        if size > 2_000_000:
+            raise Unsupported("脚本提取的元素过大")
         rows.append(
             {
                 "text": node.get_text(" ", strip=True)[:4000],
+                "own": " ".join(node.find_all(string=True, recursive=False))[:4000],
                 "html": node.decode_contents()[:20000],
-                "outerHtml": str(node)[:24000],
+                "outerHtml": outer[:24000],
                 "attrs": {
                     str(k): (v if isinstance(v, str) else " ".join(v))[:500]
                     for k, v in (node.attrs or {}).items()
@@ -144,44 +163,81 @@ def _convert(kind, text):
     return CONVERTERS[kind].convert(text[:200000])
 
 
-def _script_fetch(url, body, ctx):
+def _script_fetch(url, body, ctx, *, metadata=False):
     from fetch import Request, clean
 
-    target = clean(url)
-    reader = Reader(timeout=20)
+    if metadata and re.search(r",\s*\{", url):
+        from requests_legacy import make_request
+
+        # Treat constructed options as data only. Nested scripts are not allowed.
+        if re.search(r"\{\{|@js:|<js>|@get:", url, re.IGNORECASE):
+            raise Unsupported("脚本请求不能嵌套动态规则")
+        request = make_request(url, ctx.mode)
+        if isinstance(request, Request) and request.web_view:
+            raise Unsupported("脚本请求不能嵌套 WebView")
+        target = request.url if isinstance(request, Request) else request
+    else:
+        target = clean(url)
+        request = target if body is None else Request(target, body.encode("utf-8"))
+    reader = ctx.reader or Reader(timeout=20)
     try:
-        if body is None:
-            dest, doc = reader(target)
-        else:
-            dest, doc = reader(Request(target, body.encode("utf-8")))
+        dest, doc = reader(request)
     except FetchTimeout:
         raise
     except Problem as exc:
-        raise Unsupported(f"脚本请求失败：{exc}") from None
-    if isinstance(doc, str):
-        text = doc
-    elif isinstance(doc, dict):
-        text = json.dumps(doc, ensure_ascii=False)
-    elif doc is None:
-        text = ""
-    else:
-        text = str(doc)
+        raise ScriptFetchError(f"脚本请求失败：{exc}") from None
+    from expressions import raw_text
+
+    text = raw_text(doc)
     if len(text) > 2_000_000:
         raise Unsupported("脚本请求的内容过大")
     feature("脚本请求")
+    if metadata:
+        return {"body": text, "url": dest, "redirected": dest != target}
     return text
 
 
-def _host_value(ctx, request):
+def _host_value(ctx, request, root):
     kind = request.get("kind")
     payload = request.get("payload")
+    if kind == "interactive":
+        raise Unsupported("当前页面需要在阅读客户端手动验证")
+    if kind == "webView":
+        from expressions import raw_text
+        from fetch import Request, clean
+
+        url = clean(str(payload))
+        if not ctx.reader or urlsplit(url)[:2] != urlsplit(ctx.base)[:2]:
+            raise Unsupported("脚本 WebView 仅限同站公开页面")
+        _, doc = ctx.reader(Request(url, web_view=True))
+        return raw_text(doc)
+    if kind == "query":
+        from expressions import script_query
+
+        try:
+            return script_query(root, payload)
+        except (TypeError, ValueError, RecursionError) as exc:
+            if isinstance(exc, Problem):
+                raise
+            raise Unsupported("脚本查询格式错误") from None
     if kind in ("ajax", "connect"):
-        return _script_fetch(str(payload or ""), None, ctx)
+        return _script_fetch(str(payload or ""), None, ctx, metadata=kind == "connect")
     if kind == "post":
         url, body = json.loads(payload or '["",""]')
         return _script_fetch(str(url), str(body), ctx)
     if kind in ("t2s", "s2t"):
         return _convert(kind, str(payload or ""))
+    if kind == "remove":
+        from bs4 import BeautifulSoup
+
+        try:
+            data = json.loads(payload)
+            soup = BeautifulSoup(data["html"], "html.parser")
+            for tag in soup.select(data["css"], limit=500):
+                tag.decompose()
+            return soup.decode_contents()
+        except (ValueError, KeyError, TypeError, NotImplementedError, SyntaxError):
+            raise Unsupported("无法移除脚本指定的元素") from None
     if kind == "select":
         data = json.loads(payload or "{}")
         return json.dumps(
@@ -191,11 +247,23 @@ def _host_value(ctx, request):
     raise Unsupported("脚本请求了不支持的宿主调用")
 
 
-def calculate(script, result=""):
+def calculate(script, result="", *, root=None, rows=None):
     check_script(script)
     ctx = current.get()
     if not ctx or ctx.static:
         raise Unsupported("动态规则需在联网检验时求值")
+    # These identity expressions do not require a working device sandbox.
+    if not ctx.js_lib:
+        code = script.strip().removesuffix(";").rstrip()
+        if code == "result":
+            return result
+        if code == "baseUrl":
+            return ctx.env["baseUrl"]
+        if code in (
+            "cookie.removeCookie(source.getKey())",
+            "cookie.removeCookie(source.key)",
+        ):
+            return ""
     ctx.js_count += 1
     if ctx.js_count > 150:
         raise Unsupported("单入口脚本次数超过上限")
@@ -204,6 +272,18 @@ def calculate(script, result=""):
         feature("脚本库")
     body = (ctx.js_lib + "\n;\n" + script) if ctx.js_lib else script
     host = {}
+    if root is not None and re.search(
+        r"\bresult\.(?:attr|ownText|text|select|html)\(", script
+    ):
+        from bs4 import Tag
+
+        if isinstance(root, Tag) and root.name != "[document]":
+            host["row"] = element_data([root])[0]
+    if rows and re.search(r"\.(?:text|ownText|attr|html|select)\(", script):
+        from bs4 import Tag
+
+        if all(isinstance(row, Tag) for row in rows):
+            host["rows"] = element_data(rows)
     net_calls = 0
     deadline = time.monotonic() + HOST_TIMEOUT
     for _ in range(MAX_HOST_CALLS + 1):
@@ -217,6 +297,10 @@ def calculate(script, result=""):
         }
         try:
             reply = _run_worker(job)
+        except Unsupported:
+            raise
+        except subprocess.TimeoutExpired:
+            raise Unsupported("隔离脚本执行超时") from None
         except (subprocess.SubprocessError, OSError, ValueError, RecursionError):
             raise Unsupported("隔离脚本执行失败、超时或依赖未实现的接口") from None
         if isinstance(reply, dict) and "host" in reply:
@@ -226,11 +310,11 @@ def calculate(script, result=""):
                 raise Unsupported("脚本次数异常")
             if time.monotonic() > deadline:
                 raise Unsupported("脚本请求过多或超时")
-            if request.get("kind") in ("ajax", "connect", "post"):
+            if request.get("kind") in ("ajax", "connect", "post", "webView"):
                 net_calls += 1
                 if net_calls > MAX_NET_CALLS:
                     raise Unsupported("脚本网络请求过多")
-            host[key] = _host_value(ctx, request)
+            host[key] = _host_value(ctx, request, root)
             continue
         try:
             out, variables = reply
@@ -258,7 +342,7 @@ def as_text(v):
 TOKEN = re.compile(r"\{\{(.*?)\}\}|\{(\$[.\[].*?)\}|@get:\{([^{}]+)\}", re.DOTALL)
 
 
-def expand(raw, lookup=None, encode=None, static=False):
+def expand(raw, lookup=None, encode=None, static=False, address=False):
     ctx = current.get()
     if not ctx:
         return raw
@@ -270,6 +354,13 @@ def expand(raw, lookup=None, encode=None, static=False):
             val = ctx.variables.get(m[3], "")
         elif expr in ("title", "book.durChapterTitle"):
             val = ctx.env["chapter"]["title"]
+        elif expr in (
+            "encodeURIComponent(key)",
+            "java.encodeURIComponent(key)",
+            "java.encodeURI(key)",
+        ):
+            # The expression already performs UTF-8 component escaping.
+            return quote(ctx.env["key"], safe="~()*!.'-")
         elif expr in ("page", "key", "key2", "baseUrl"):
             val = ctx.env[expr]
         elif expr in ("source.key", "source.getKey()", "source.bookSourceUrl"):
@@ -285,6 +376,8 @@ def expand(raw, lookup=None, encode=None, static=False):
             check_script(expr)
             val = "1" if static else calculate(expr)
         val = as_text(val)
+        if address and m.start() == 0 and val.startswith(("https://", "http://", "/")):
+            return val
         if encode and expr not in (
             "source.key",
             "source.getKey()",

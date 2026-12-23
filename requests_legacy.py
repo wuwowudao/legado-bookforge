@@ -31,13 +31,24 @@ HEADERS = {
 }
 
 
+def decode_rules(text, maxdepth):
+    # Imported rules sometimes have literal newlines inside double-quoted strings.
+    if "\n" in text or "\r" in text:
+        text = re.sub(
+            r'"(?:[^"\\]|\\.)*"',
+            lambda m: m[0].replace("\r", r"\r").replace("\n", r"\n"),
+            text,
+        )
+    return pyjson5.decode(text, maxdepth=maxdepth)
+
+
 def loose_object(text):
     if isinstance(text, dict):
         return text
     if not isinstance(text, str) or len(text) > 32768:
         raise Unsupported("请求参数或变量格式错误")
     try:
-        obj = pyjson5.decode(text, maxdepth=12)
+        obj = decode_rules(text, 12)
         if isinstance(obj, dict):
             return obj
     except (ValueError, pyjson5.Json5Exception, RecursionError):
@@ -83,6 +94,7 @@ def script_value(raw, placeholder):
 def split_options(raw):
     # Ignore commas inside {{expressions}}, quoted strings and page alternatives.
     depth = 0
+    angle = False
     quote = None
     escaped = False
     for i, ch in enumerate(raw):
@@ -95,11 +107,13 @@ def split_options(raw):
         if quote:
             if ch == quote:
                 quote = None
-        elif ch in "'\"" and depth:
+        elif ch in "'\"`" and depth:
             quote = ch
-        elif ch in "{[(":
+        elif ch in "{[(" or (ch == "<" and not depth):
+            if not depth:
+                angle = ch == "<"
             depth += 1
-        elif ch in "}])":
+        elif ch in "}])" or (ch == ">" and depth == 1 and angle):
             depth = max(0, depth - 1)
         elif ch == "," and not depth and raw[i + 1 :].lstrip().startswith("{"):
             return raw[:i].strip(), loose_object(raw[i + 1 :])
@@ -136,7 +150,17 @@ def encode_form(raw, charset, static):
 def make_request(raw, mode):
     ctx = current.get()
     base = ctx.base
+    prefix = re.match(r"^<js>(.*?)</js>\s*(?=\S)", raw, re.DOTALL | re.IGNORECASE)
+    if prefix:
+        script_value(prefix[0].strip(), "")
+        raw = raw[prefix.end() :]
+    if not raw.lower().startswith(("@js:", "<js>")):
+        head, marker, code = raw.partition("\n@js:")
+        if marker:
+            check_script(code)
+            raw = head if ctx.static else as_text(calculate(code, head))
     raw = script_value(raw, "/dynamic")
+    raw = re.sub(r"(?<![\{$])\{(key|page)\}(?!\})", r"{{\1}}", raw)
     raw = re.sub(r""",<\s*([\s\S]*?["']method["'][\s\S]*?)>$""", r",{\1}", raw)
     address, options = split_options(raw)
     opts = {str(k).lower(): v for k, v in options.items()}
@@ -174,7 +198,7 @@ def make_request(raw, mode):
         return quote_plus(s, encoding=charset)
 
     try:
-        address = expand(address, encode=enc, static=ctx.static)
+        address = expand(address, encode=enc, static=ctx.static, address=True).strip()
         address = re.sub(r"<([^<>]*?),[^<>]*>", r"\1", address)
         if len(address) > 4096 or re.search(
             r"[{}<>]|@js:|javascript:|\$\.", address, re.IGNORECASE

@@ -22,8 +22,22 @@ from expressions import (
 )
 from fetch import FetchTimeout, Problem, Reader, Request, WebViewUnavailable, clean
 from media import detect_media
-from requests_legacy import headers, make_request, script_value, split_options
-from rule_context import Session, Unsupported, current, feature
+from requests_legacy import (
+    decode_rules,
+    headers,
+    make_request,
+    script_value,
+    split_options,
+)
+from rule_context import (
+    Session,
+    ScriptFetchError,
+    Unsupported,
+    calculate,
+    check_script,
+    current,
+    feature,
+)
 
 
 class Mismatch(Problem):
@@ -78,7 +92,7 @@ def explore_url(raw):
     raw = script_value(raw, "/dynamic")
     if raw.startswith("["):
         try:
-            entries = pyjson5.decode(raw, maxdepth=14)
+            entries = decode_rules(raw, 14)
         except (ValueError, RecursionError, pyjson5.Json5Exception):
             raise Unsupported("无法解析发现列表") from None
         if not isinstance(entries, list):
@@ -163,6 +177,7 @@ def links(page, rule, names, single=True):
     if rule.get("reverse"):
         rows.reverse()
     result = []
+    missing_link = False
     for row in rows:
         name = value(row, rule[names[1]])
         if not name:
@@ -177,12 +192,18 @@ def links(page, rule, names, single=True):
                 not href or href.startswith(name)
             ):
                 continue
+        if not href and names[2] in rule:
+            # A stale link must not turn the listing itself into a detail/TOC page.
+            missing_link = True
+            continue
         if href.startswith(("#", "javascript:")):
             raise Unsupported("不支持动态章节或书籍链接")
         result.append((name, clean(urljoin(base, href)) if href else base))
         # A second chapter URL is only needed by Legado's multi-page reader.
         if single:
             break
+    if missing_link and not result:
+        raise Mismatch(f"未取到有效链接，检查 {names[2]} 规则")
     return result
 
 
@@ -204,13 +225,7 @@ def compile_rules(source, listing, ctx, opts):
     for stage, (group, keys) in enumerate(stages):
         ctx.update(stage=stage, rule=group)
         rule = section(source, group)
-        if (
-            stage == 2
-            and rule.get("preUpdateJs")
-            or stage == 3
-            and rule.get("content")
-            and rule.get("imageDecode")
-        ):
+        if stage == 3 and rule.get("content") and rule.get("imageDecode"):
             raise Unsupported(f"{group} 需要脚本或动态提取")
         parsed = {}
         for k in keys:
@@ -221,6 +236,13 @@ def compile_rules(source, listing, ctx, opts):
             if k in ("chapterList", "bookList"):
                 parsed["reverse"] = raw.startswith("-")
                 raw = raw.removeprefix("-").removeprefix("+")
+            if k == "tocUrl":
+                if raw == "option.value":
+                    raw = "option@value"
+                elif re.fullmatch(r"(?:text|class|id)\.[^@#\s]+", raw):
+                    raw += "@href"
+            if k == "name" and re.fullmatch(r"(?:class\.|\.)[\w-]+", raw):
+                raw += "@text"
             if k in LINK_FIELDS:
                 raw = strip_link_options(raw)
             if k in ("nextTocUrl", "nextContentUrl"):
@@ -232,6 +254,16 @@ def compile_rules(source, listing, ctx, opts):
                 continue
             parsed[k] = parse(raw, k not in ("bookList", "chapterList", "init"))
         if stage == 2:
+            update = string(rule, "preUpdateJs")
+            # Each verification has just read the detail and resolved its tocUrl.
+            if update.rstrip(";") == "java.refreshTocUrl()" and section(
+                source, "ruleBookInfo"
+            ).get("tocUrl"):
+                feature("刷新目录地址")
+            elif update:
+                ctx["rule"] = group + ".preUpdateJs"
+                check_script(update)
+                parsed["preUpdateJs"] = update
             fmt = string(rule, "formatJs")
             if fmt:
                 parsed["formatJs"] = fmt
@@ -241,9 +273,13 @@ def compile_rules(source, listing, ctx, opts):
                 parsed["webJs"] = web_js
         if stage == 3 and "content" in parsed and rule.get("replaceRegex"):
             exp = string(rule, "replaceRegex")
-            if not exp.startswith("##"):
+            ctx["rule"] = "ruleContent.replaceRegex"
+            if exp.lower().startswith(("@js:", "<js>")):
+                parsed["replaceScript"] = parse(exp, True)
+            elif exp.startswith("##"):
+                parsed["replaceRegex"] = transformation(exp[2:])
+            else:
                 raise Unsupported("暂不支持此正文替换方式")
-            parsed["replaceRegex"] = transformation(exp[2:])
         if (
             stage == 2
             and not {"chapterList", "chapterName"} <= parsed.keys()
@@ -263,8 +299,6 @@ def compile_rules(source, listing, ctx, opts):
 
 def format_toc(script, rows):
     """执行 ruleToc.formatJs：脚本可改写 chapters 数组，返回章节顺序。"""
-    from rule_context import calculate
-
     chapters = [
         {"name": name, "url": url, "index": i} for i, (name, url) in enumerate(rows)
     ]
@@ -341,8 +375,9 @@ def next_links(doc, rule, base):
 
 def load_page(link, web, read):
     """抓一页；需要 WebView 的页交给安卓端渲染，桌面端明确提示。"""
-    if not web:
-        return read(link)
+    if not web or hasattr(read, "_rendered"):
+        dest, doc = read(Request(link, web_view=True) if web else link)
+        return dest, document(doc)
     from fetch import web_view
 
     try:
@@ -356,9 +391,9 @@ def extend_toc(chapters, parsed, base, doc, ctx):
     read = ctx.get("read")
     if not read:
         return chapters
-    seen = {url for _, url in chapters}
-    url, page = base, doc
-    pending = list(next_links(page, parsed["nextTocUrl"], url))
+    seen = {base, *(url for _, url in chapters)}
+    pending = next_links(doc, parsed["nextTocUrl"], base)
+    follow = len(pending) == 1
     pages = 0
     while pending and pages < MAX_PAGES:
         link, web = pending.pop(0)
@@ -371,16 +406,32 @@ def extend_toc(chapters, parsed, base, doc, ctx):
             raise
         except Problem:
             break
-        if not isinstance(next_doc, BeautifulSoup):
+        if not isinstance(next_doc, (BeautifulSoup, list, dict)):
             break
+        set_page(dest, next_doc)
         rows = links((dest, next_doc), parsed, TOC, single=False)
         if not rows:
             break
         chapters.extend(rows)
         pages += 1
-        pending.extend(next_links(next_doc, parsed["nextTocUrl"], dest))
-        url, page = dest, next_doc
+        if follow:
+            pending = next_links(next_doc, parsed["nextTocUrl"], dest)
+            follow = len(pending) == 1
     return chapters
+
+
+def extract_content(doc, parsed):
+    content = value(doc, parsed["content"], True)
+    if "replaceScript" in parsed:
+        content = value(content, parsed["replaceScript"], True)
+    else:
+        content = substitute(content, parsed.get("replaceRegex"))
+    # Keep markup for JS and regular expressions, but empty tags are not content.
+    if re.search(r"<[a-zA-Z][^>]*>", content):
+        fragment = BeautifulSoup(content, "html.parser")
+        if not fragment.find(["img", "audio", "video", "source"], src=True):
+            content = fragment.get_text("", strip=True)
+    return content.strip()
 
 
 def extend_content(content, parsed, base, doc, ctx):
@@ -389,7 +440,8 @@ def extend_content(content, parsed, base, doc, ctx):
         return content
     seen = {base}
     parts = [content]
-    pending = list(next_links(doc, parsed["nextContentUrl"], base))
+    pending = next_links(doc, parsed["nextContentUrl"], base)
+    follow = len(pending) == 1
     pages = 0
     while pending and pages < MAX_PAGES:
         link, web = pending.pop(0)
@@ -402,16 +454,17 @@ def extend_content(content, parsed, base, doc, ctx):
             raise
         except Problem:
             break
-        if not isinstance(next_doc, BeautifulSoup):
+        if not isinstance(next_doc, (BeautifulSoup, list, dict)):
             break
-        part = substitute(
-            value(next_doc, parsed["content"], True), parsed.get("replaceRegex")
-        ).strip()
+        set_page(dest, next_doc)
+        part = extract_content(next_doc, parsed)
         if not part:
             break
         parts.append(part)
         pages += 1
-        pending.extend(next_links(next_doc, parsed["nextContentUrl"], dest))
+        if follow:
+            pending = next_links(next_doc, parsed["nextContentUrl"], dest)
+            follow = len(pending) == 1
     return "\n".join(parts)
 
 
@@ -431,8 +484,10 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
             # 规则失效，不能当作详情页放行，否则会掩盖已经失效的发现规则。
             info = section(source, "ruleBookInfo")
             raw = string(info, "name")
-            listed = "bookList" in parsed and bool(
-                select(doc, parsed["bookList"], limit=1)
+            listed = (
+                not direct
+                and "bookList" in parsed
+                and bool(select(doc, parsed["bookList"], limit=1))
             )
             if listed:
                 raise Mismatch("书目列表匹配到元素但没有取到书名，检查书名规则")
@@ -493,9 +548,7 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
     if "content" not in parsed:
         ctx["linkOnly"] = True
         return None, "正文规则为空，按阅读使用章节链接，未请求正文"
-    content = substitute(
-        value(doc, parsed["content"], True), parsed.get("replaceRegex")
-    ).strip()
+    content = extract_content(doc, parsed)
     if not content:
         raise Mismatch("首章内容为空")
     if parsed.get("nextContentUrl"):
@@ -542,19 +595,30 @@ def replacement(stage, pages, kind, context):
     return None
 
 
+def set_page(dest, doc):
+    scope = current.get()
+    scope.env["baseUrl"] = dest
+    if isinstance(doc, (list, dict)):
+        feature("JSON")
+    if "JavaScript" in scope.features:
+        scope.env["src"] = raw_text(doc)
+
+
 def execute(source, key, read, ctx, opts):
     mode = ctx["mode"]
     ctx.update(stage=0, rule="入口")
     kind = book_kind(source)
     scope = current.get()
+    scope.env["bookSourceType"] = kind
     scope.base = string(source, "bookSourceUrl")
     lib = string(source, "jsLib")
-    if len(lib) > 60000:
+    if source.get("jsLibTooLong") or len(lib) > 60000:
         raise Unsupported("脚本库过长")
+    extra = headers(source.get("safeHeaders"), scope.base)
+    scope.env["safeHeaders"] = json.dumps(extra)
     scope.js_lib = lib
     scope.env["baseUrl"] = scope.base
     listing, url, key = prepare(source, key, mode)
-    extra = headers(source.get("safeHeaders"), scope.base)
     if extra:
         feature("请求头")
     ctx["method"] = url.method if isinstance(url, Request) else "GET"
@@ -569,6 +633,10 @@ def execute(source, key, read, ctx, opts):
         rule = section(source, group)
         old = rule.get(field) or "未填写"
         ctx.update(stage=stage, rule=old)
+        if stage == 2 and "preUpdateJs" in parsed:
+            scope.env["book"]["variable"] = calculate(
+                parsed["preUpdateJs"] + "\n;book.variable"
+            )
         target = url if isinstance(url, Request) else Request(url)
         if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:
             target = Request(
@@ -595,12 +663,7 @@ def execute(source, key, read, ctx, opts):
                 )
                 page = dest, document(doc)
             previous_page = page
-            dest = page[0]
-            scope.env["baseUrl"] = dest
-            if isinstance(page[1], (list, dict)):
-                feature("JSON")
-            if "JavaScript" in scope.features:
-                scope.env["src"] = raw_text(page[1])
+            set_page(*page)
         try:
             result, note = apply_stage(stage, page, parsed, kind, ctx, source)
         except Mismatch as exc:
@@ -644,7 +707,7 @@ def branch(source, key, read, mode, opts, repair, changes, patch):
         "patch": patch,
         "repair": repair,
     }
-    session = Session("", key, read is None)
+    session = Session("", key, read is None, reader=read, mode=mode)
     token = current.set(session)
     try:
         execute(source, key, read, ctx, opts)
@@ -665,6 +728,8 @@ def branch(source, key, read, mode, opts, repair, changes, patch):
                 if error in ("搜索链接规则为空", "发现规则为空", "下载链接为空")
                 else mode + ("", "详情", "目录", "正文")[stage] + "失效"
             )
+        elif isinstance(exc, ScriptFetchError):
+            status, tag = "failed", "网站失效"
         elif ctx["rule"] == "入口":
             status, tag = "failed", "入口规则有误"
         else:

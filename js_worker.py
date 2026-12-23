@@ -19,14 +19,19 @@ RUNTIME = r"""
       const get = k => vars[k] ?? '';
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
-      const source = {key: base, bookSourceUrl: base, getKey: () => base,
+      const source = {get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
+          header: env.safeHeaders, putVariable: v => put("_source", v),
+          bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
 
       // 宿主调用：命中缓存就返回，未命中抛出一次性请求，由外层补齐后重跑。
+      let pending;
       const call = (kind, payload) => {
         const key = kind + "\u0000" + payload;
         if (Object.prototype.hasOwnProperty.call(host, key)) return host[key];
-        throw new Error("__HOST__" + toJSON({kind: kind, payload: payload}));
+        // User try/catch must not swallow the request to the host.
+        pending ??= {kind, payload};
+        throw new Error("Host request pending");
       };
 
       const utf8 = s => {
@@ -60,6 +65,7 @@ RUNTIME = r"""
                     ((B64.indexOf(clean[i+2]) & 63) << 6) | (B64.indexOf(clean[i+3]) & 63);
           bytes.push((n >> 16) & 255, (n >> 8) & 255, n & 255);
         }
+        bytes.length = Math.floor(clean.length * 3 / 4);
         let out = "";
         for (let i = 0; i < bytes.length;) {
           const b = bytes[i];
@@ -114,28 +120,45 @@ RUNTIME = r"""
       };
 
       // org.jsoup：选择交给宿主（bs4），这里只做一层薄壳。
-      const el = (data) => ({
-        text: () => data.text, toString: () => data.text,
-        attr: k => (data.attrs && data.attrs[k] != null ? String(data.attrs[k]) : ""),
+      const el = data => ({
+        toJSON: () => data.outerHtml, text: () => data.text, ownText: () => data.own.trim(), toString: () => data.outerHtml,
+        attr: k => String(data.attrs[k] ?? ""),
         html: () => data.html, outerHtml: () => data.outerHtml,
-        select: sel => collection(JSON.parse(call("select", toJSON({html: data.outerHtml, css: String(sel)})))),
+        select: sel => {
+          const css = String(sel);
+          const rows = JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
+          return collection(rows, () => {
+            data.html = call("remove", toJSON({html: data.html, css}));
+          });
+        },
         tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
       });
-      const collection = (rows) => {
+      const collection = (rows, remove) => {
         const list = rows.map(el);
-        const out = {
-          size: () => list.length, length: list.length,
-          get: i => list[i] ?? el({text: "", html: "", outerHtml: "", attrs: {}}),
-          first: () => out.get(0), last: () => out.get(list.length - 1),
+        const methods = {
+          size: () => list.length,
+          get: i => list[i] ?? null,
+          first: () => list[0] ?? null, last: () => list.at(-1) ?? null,
           text: () => list.map(x => x.text()).join(" ").replace(/\s+/g, " ").trim(),
           html: () => list.map(x => x.html()).join(""),
           outerHtml: () => list.map(x => x.outerHtml()).join(""),
           attr: k => (list.length ? list[0].attr(k) : ""),
           eachText: () => list.map(x => x.text()),
           toArray: () => list,
-          forEach: fn => list.forEach(fn),
+          toJSON: () => list.map(x => x.outerHtml()),
+          toString: () => list.map(x => x.outerHtml()).join(""),
+          select: sel => {
+            const selected = Jsoup.parse(methods.outerHtml()).select(sel);
+            Object.defineProperty(selected, "remove", {
+              value: () => list.forEach(x => x.select(sel).remove()),
+            });
+            return selected;
+          },
+          remove,
         };
-        return out;
+        for (const [key, value] of Object.entries(methods))
+          Object.defineProperty(list, key, {value, configurable: true});
+        return list;
       };
       const Jsoup = {parse: html => ({
         select: sel => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(sel)})))),
@@ -145,14 +168,69 @@ RUNTIME = r"""
       })};
 
       const request = url => call("ajax", String(url || ""));
+      const toNumChapter = title => {
+        const match = /第([零〇一二两三四五六七八九十百千万0-9]{1,16})章/.exec(title);
+        if (!match) return title;
+        const units = {十: 10, 百: 100, 千: 1000, 万: 10000};
+        let total = 0, section = 0, number = 0;
+        for (const ch of match[1].replace(/两/g, "二").replace(/〇/g, "零")) {
+          const unit = units[ch];
+          if (unit === 10000) {
+            total += (section + number || 1) * unit;
+            section = number = 0;
+          } else if (unit) {
+            section += (number || 1) * unit;
+            number = 0;
+          } else {
+            const digit = "零一二三四五六七八九".indexOf(ch);
+            number = 10 * number + (digit < 0 ? Number(ch) : digit);
+          }
+        }
+        return "第" + (total + section + number) + "章";
+      };
+      const asList = list => Object.defineProperties(list.slice(), {
+        toArray: {value: function () { return this; }},
+        get: {value: function (i) { return this[i]; }},
+        size: {value: function () { return this.length; }},
+      });
+      let queryPage = null;
+      const query = (method, selector, page = queryPage) =>
+        call("query", toJSON([method, String(selector), page]));
+      const connect = url => {
+        const response = call("connect", String(url));
+        const urlValue = () => response.url;
+        return {
+          raw() { return this; },
+          request() { return this; },
+          body: () => response.body, toString: () => response.body,
+          code: () => 200, url: urlValue,
+          headers: name => response.redirected && /^location$/i.test(name) ? [response.url] : [],
+        };
+      };
       const java = {
-        getString: k => env.extracted?.[k] ?? "",
+        toNumChapter,
+        setContent: html => { queryPage = String(html); },
+        getStringList: (k, page) => asList(query("getStringList", k, page)),
+        getString: (k, page) => query("getString", k, page),
+        startBrowserAwait: () => call("interactive", ""),
+        webView: (html, url, script) => {
+          if (html || script) throw Error("Unsupported WebView arguments");
+          return call("webView", String(url));
+        },
+        hexDecodeToString: s => {
+          if (!/^(?:[0-9a-f]{2})*$/i.test(s)) throw Error("invalid hex");
+          return decodeURIComponent(String(s).replace(/../g, "%$&"));
+        },
+        getElement: k => collection(query("getElement", k)),
         log: noop, toast: noop, longToast: noop,
         encodeURI: encodeURIComponent, encodeURIComponent,
-        get, put,
-        ajax: request, get: request, connect: request,
+        put,
+        get: (key, ...args) => args.length ? connect(key) : /^https?:\/\//i.test(key) ? request(key) : get(key),
+        ajax: request, ajaxAll: urls => Array.from(urls, connect), connect,
         post: (url, body) => call("post", toJSON([String(url || ""), String(body ?? "")])),
-        getElements: (html, css) => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)})))),
+        getElements: (html, css) => css === undefined
+          ? asList(query("getElements", html).map(el))
+          : collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)})))),
         t2s: text => call("t2s", String(text ?? "")),
         s2t: text => call("s2t", String(text ?? "")),
         md5Encode: s => md5(String(s)), md5Encode16: s => md5(String(s)).slice(8, 24),
@@ -173,21 +251,19 @@ RUNTIME = r"""
       };
 
       Object.assign(globalThis, env, {
-        result: input, source, src: env.src || input, java, cookie, cache: {get, put},
+        result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie, cache: {get, put},
         org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
         Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}},
         console: {log: noop, warn: noop, error: noop, info: noop},
       });
-      if (Array.isArray(input)) Object.defineProperty(input, "toArray", {value: () => input});
+      if (Array.isArray(input)) globalThis.result = asList(host.rows ? host.rows.map(el) : input);
       let value;
       try {
         value = (0,eval)(script);
       } catch (error) {
-        const message = String((error && error.message) || error);
-        const m = /^__HOST__(.*)$/.exec(message);
-        if (m) return toJSON({host: JSON.parse(m[1]), vars: vars});
-        throw error;
+        if (!pending) throw error;
       }
+      if (pending) return toJSON({host: pending});
       const out = toJSON([value ?? "", vars]);
       if (out.length > 1100000) throw Error("size");
       return out;

@@ -33,6 +33,7 @@ _WEB_CACHE_MAX = 8
 def _render_web_view(url, script, wait_ms):
     if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
         raise WebViewUnavailable("WebView 规则需要在安卓端检验")
+    resolve(urlsplit(clean(url)).hostname)
     from java import jclass
 
     try:
