@@ -7,7 +7,7 @@ import re
 import socket
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
 import urllib3
@@ -30,18 +30,17 @@ _WEB_CACHE = {}
 _WEB_CACHE_MAX = 8
 
 
-def _render_web_view(url, script, wait_ms):
+def _render_web_view(url, script, wait_ms, html=None):
     if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
         raise WebViewUnavailable("WebView 规则需要在安卓端检验")
     resolve(urlsplit(clean(url)).hostname)
     from java import jclass
 
     try:
-        return str(
-            jclass("io.github.wuwowudao.bookforge.WebEngine").fetch(
-                url, int(wait_ms), script or ""
-            )
-        )
+        engine = jclass("io.github.wuwowudao.bookforge.WebEngine")
+        if html is not None:
+            return str(engine.renderResponse(url, int(wait_ms), script or "", html))
+        return str(engine.fetch(url, int(wait_ms), script or ""))
     except Exception as exc:
         raise Problem(f"WebView 渲染失败：{exc}") from None
 
@@ -137,6 +136,8 @@ class Request:
     body: bytes | None = None
     headers: tuple = ()
     web_view: bool = False
+    web_js: str = ""
+    wait_ms: int = 600
 
     @property
     def method(self):
@@ -215,6 +216,9 @@ def download(request, end, addresses):
                 and "html" not in ctype.lower()
                 and "text/plain" not in ctype.lower()
                 and "json" not in ctype.lower()
+                and ctype.split(";")[0].strip().lower() not in (
+                    "application/javascript", "text/javascript"
+                )
             ):
                 raise Problem("响应不是 HTML 或 JSON")
             data = bytearray()
@@ -245,9 +249,7 @@ class Reader:
 
     def __call__(self, url):
         request = url if isinstance(url, Request) else Request(url)
-        start = request = Request(
-            clean(request.url), request.body, request.headers, request.web_view
-        )
+        start = request = replace(request, url=clean(request.url))
         if request.web_view:
             return self._rendered(start, request)
         for _ in range(5):
@@ -289,20 +291,35 @@ class Reader:
         raise Problem("重定向次数过多")
 
     def _rendered(self, start, request):
-        if request.body is not None:
-            raise Problem("WebView 不支持 POST 请求")
         if request in self.cache:
             return self.cache[request]
+        if request.body is not None:
+            # Like Legado, send the form exactly once and render the response
+            # using its final URL as the base. Never share rendered POSTs.
+            plain_request = replace(request, web_view=False, web_js="", wait_ms=600)
+            dest, page = self(plain_request)
+            if not isinstance(page, BeautifulSoup):
+                raise WebViewUnavailable("WebView 搜索未返回 HTML")
+            raw = page.__dict__.get("_source_text") or str(page)
+            html = _render_web_view(dest, request.web_js, request.wait_ms, raw)
+            return self._rendered_document(start, dest, html)
         self.count += 1
         if time.monotonic() > self.end:
             raise FetchTimeout("已达到单站时间上限")
         if self.count > 24:
             raise Problem("已达到单站请求上限")
-        html = web_view(request.url)
+        html = web_view(request.url, request.web_js, request.wait_ms)
+        return self._rendered_document(start, request.url, html)
+
+    def _rendered_document(self, start, url, html):
         if time.monotonic() > self.end:
             raise FetchTimeout("已达到单站时间上限")
+        if len(html) > 3_000_000:
+            raise Problem("WebView 页面超过大小限制")
+        if html.strip() in ("", "null", "undefined"):
+            raise WebViewUnavailable("页面未完成渲染，请在阅读中复核")
         doc = BeautifulSoup(html, "html.parser")
         if self.structured:
             doc.__dict__["_source_text"] = html
-        self.cache[start] = self.cache[request] = (request.url, doc)
-        return request.url, doc
+        self.cache[start] = (url, doc)
+        return url, doc

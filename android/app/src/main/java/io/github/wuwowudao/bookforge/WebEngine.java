@@ -22,6 +22,10 @@ public final class WebEngine {
     }
 
     public static String fetch(String url, int waitMs, String script) throws Exception {
+        return renderResponse(url, waitMs, script, null);
+    }
+
+    public static String renderResponse(String url, int waitMs, String script, String html) throws Exception {
         if (context == null) {
             throw new IllegalStateException("WebEngine 尚未初始化");
         }
@@ -41,7 +45,10 @@ public final class WebEngine {
             try {
                 WebSettings settings = view.getSettings();
                 settings.setJavaScriptEnabled(true);
-                settings.setDomStorageEnabled(true);
+                settings.setAllowFileAccess(false);
+                settings.setAllowContentAccess(false);
+                settings.setDomStorageEnabled(html == null);
+                if (html != null) settings.setBlockNetworkLoads(true);
                 settings.setBlockNetworkImage(true);
                 final Runnable[] extract = new Runnable[1];
                 view.setWebViewClient(new WebViewClient() {
@@ -71,7 +78,8 @@ public final class WebEngine {
                         view.post(view::destroy);
                     }
                 };
-                view.loadUrl(url);
+                if (html == null) view.loadUrl(url);
+                else view.loadDataWithBaseURL(url, html, "text/html", "UTF-8", null);
             } catch (Throwable error) {
                 failure.set(error);
                 done.countDown();

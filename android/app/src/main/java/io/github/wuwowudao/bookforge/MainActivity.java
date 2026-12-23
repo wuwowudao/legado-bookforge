@@ -85,7 +85,8 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(false);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-                return true;
+                return req.isForMainFrame() ||
+                        !(ORIGIN + "/static/legado-device.html").equals(req.getUrl().toString());
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 return resource(req.getUrl());
@@ -117,16 +118,20 @@ public final class MainActivity extends Activity {
 
     private WebResourceResponse resource(Uri uri) {
         String path = uri.getPath();
+        boolean devicePage = (ORIGIN + "/static/legado-device.html").equals(uri.toString());
         if ("https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getAuthority())
-                && path != null && path.matches("/(|mobile\\.(js|css)|static/(main\\.js|style\\.css|book\\.svg|hills\\.svg))")) {
+                && path != null && (devicePage || path.matches("/(|mobile\\.(js|css)|static/(main\\.js|style\\.css|book\\.svg|hills\\.svg))"))) {
             String name = path.equals("/") ? "static/index.html" : path.substring(1);
             String mime = name.endsWith(".js") ? "application/javascript" :
                     name.endsWith(".css") ? "text/css" : name.endsWith(".svg") ? "image/svg+xml" : "text/html";
             try {
                 return new WebResourceResponse(mime, "utf-8", 200, "OK",
                         Collections.singletonMap("Content-Security-Policy",
-                            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                            + "img-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'"),
+                            devicePage
+                            ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                                + "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+                            : "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                + "img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"),
                         getAssets().open(name));
             } catch (IOException ignored) { }
         }
@@ -150,7 +155,8 @@ public final class MainActivity extends Activity {
             }
             int id = msg.getInt("id");
             String payload = msg.getString("payload");
-            if (payload.getBytes(StandardCharsets.UTF_8).length > 1024 * 1024) {
+            int maxBytes = (endpoint.equals("legado") ? 8 : 1) * 1024 * 1024;
+            if (payload.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
                 reply.postMessage("{\"id\":" + id + ",\"error\":\"HTTP 413\"}");
                 return;
             }

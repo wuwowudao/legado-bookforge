@@ -1040,3 +1040,11 @@ select:disabled {
   flex-wrap: wrap;
   margin-top: 5px;
 }
+
+#deviceFrame {
+  display: block;
+  width: 100%;
+  height: min(68vh, 680px);
+  border: 0;
+  border-radius: 10px;
+}

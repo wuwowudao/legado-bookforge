@@ -20,7 +20,7 @@ RUNTIME = r"""
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
       const source = {get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
-          header: env.safeHeaders, putVariable: v => put("_source", v),
+          getLoginHeader: () => null, header: env.safeHeaders, putVariable: v => put("_source", v),
           bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
 
@@ -128,11 +128,13 @@ RUNTIME = r"""
           html: () => data.html, outerHtml: () => data.outerHtml,
           select: sel => {
             const css = String(sel);
-            const rows = JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
+            const rows = css === "a" && data.links != null ? data.links :
+              JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
             return collection(rows, () => {
               data.html = call("remove", toJSON({html: data.html, css}));
             });
           },
+          selectFirst: sel => element.select(sel).first(),
           tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
         };
         elementInfo.set(element, data);
@@ -167,6 +169,7 @@ RUNTIME = r"""
         return list;
       };
       const Jsoup = {parse: html => ({
+        selectFirst(sel) { return this.select(sel).first(); },
         select: sel => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(sel)})))),
         text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
         body: () => ({text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()}),
@@ -203,14 +206,15 @@ RUNTIME = r"""
       let queryPage = null, queryRow = null;
       const query = (method, selector, page = queryPage) =>
         call("query", toJSON([method, String(selector), page]));
-      const connect = url => {
-        const response = call("connect", String(url));
+      const connect = url => asResponse(call("connect", String(url)));
+      const asResponse = response => {
         const urlValue = () => response.url;
         return {
           raw() { return this; },
           request() { return this; },
           body: () => response.body, toString: () => response.body,
           code: () => 200, url: urlValue,
+          header: name => response.redirected && /^location$/i.test(name) ? response.url : null,
           headers: name => response.redirected && /^location$/i.test(name) ? [response.url] : [],
         };
       };
@@ -231,6 +235,9 @@ RUNTIME = r"""
           }
           return query("getString", k, page);
         },
+        startBrowser: () => call("interactive", ""),
+        getCookie: () => "",
+        digestHex: (s, algorithm) => call("digest", toJSON([String(s), String(algorithm)])),
         startBrowserAwait: () => call("interactive", ""),
         webView: (html, url, script) => {
           if (html || script) throw Error("Unsupported WebView arguments");
@@ -242,11 +249,15 @@ RUNTIME = r"""
         },
         getElement: k => collection(query("getElement", k)),
         log: noop, toast: noop, longToast: noop,
-        encodeURI: encodeURIComponent, encodeURIComponent,
+        encodeURI: (s, charset = "UTF-8") => call("encode", toJSON([String(s), charset])),
+        encodeURIComponent,
         put,
         get: (key, ...args) => args.length ? connect(key) : /^https?:\/\//i.test(key) ? request(key) : get(key),
         ajax: request, ajaxAll: urls => Array.from(urls, connect), connect,
-        post: (url, body) => call("post", toJSON([String(url || ""), String(body ?? "")])),
+        post: (url, body, ...args) => {
+          const value = call("post", toJSON([String(url || ""), String(body ?? ""), !!args.length, args[0]]));
+          return args.length ? asResponse(value) : value;
+        },
         getElements: (html, css) => {
           if (css !== undefined)
             return collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)}))));
@@ -276,7 +287,8 @@ RUNTIME = r"""
               deleteProperty: (_, k) => Reflect.deleteProperty(load(), k),
             });
           }
-          return asList(query("getElements", html).map(el));
+          const method = /\.select\(\s*["']a["']\s*\)/.test(script) ? "elementsWithLinks" : "getElements";
+          return asList(query(method, html).map(el));
         },
         t2s: text => call("t2s", String(text ?? "")),
         s2t: text => call("s2t", String(text ?? "")),
@@ -297,10 +309,15 @@ RUNTIME = r"""
         setCookieWithExpires: noop, getHeader: () => "",
       };
 
+      function ArrayList() {
+        const values = asList([]);
+        Object.defineProperty(values, "add", {value(v) { this.push(v); return true; }});
+        return values;
+      }
       Object.assign(globalThis, env, {
         result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie, cache: {get, put},
         org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
-        Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}},
+        Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}, java: {util: {ArrayList}}},
         console: {log: noop, warn: noop, error: noop, info: noop},
       });
       if (Array.isArray(input)) globalThis.result = asList(host.rows ? host.rows.map(el) : input);

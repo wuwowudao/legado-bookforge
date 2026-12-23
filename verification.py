@@ -4,6 +4,7 @@ import json
 import re
 import time
 from copy import deepcopy
+from dataclasses import replace
 from urllib.parse import urljoin, urlsplit
 
 import pyjson5
@@ -431,7 +432,23 @@ def extract_content(doc, parsed):
         fragment = BeautifulSoup(content, "html.parser")
         if not fragment.find(["img", "audio", "video", "source"], src=True):
             content = fragment.get_text("", strip=True)
-    return content.strip()
+    return check_content(content)
+
+
+def check_content(text):
+    text = text.strip()
+    if re.fullmatch(
+        r"(?:access denied|forbidden|未授权|禁止访问|拒绝访问|访问被拒绝)[！!。.]?",
+        text, re.IGNORECASE,
+    ):
+        raise Problem("站点拒绝访问，未取得正文")
+    if re.fullmatch(
+        r"(?:请先?|需要)?(?:登录|购买|订阅|解锁)(?:本章|该章节|此章节)?"
+        r"(?:后|才可|方可|后方可|后可)(?:继续)?(?:阅读|查看)(?:全文|正文|本章内容|本章节|本章)?[！!。.]?",
+        re.sub(r"\s+", "", text),
+    ):
+        raise Unsupported("首章只返回登录或购买提示，请在阅读内核对")
+    return text
 
 
 def extend_content(content, parsed, base, doc, ctx):
@@ -539,7 +556,7 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         from fetch import web_view
 
         try:
-            text = web_view(base, parsed["webJs"]).strip()
+            text = check_content(web_view(base, parsed["webJs"]))
         except WebViewUnavailable as exc:
             raise Unsupported(str(exc)) from None
         if not text:
@@ -612,7 +629,7 @@ def execute(source, key, read, ctx, opts):
     scope.env["bookSourceType"] = kind
     scope.base = string(source, "bookSourceUrl")
     lib = string(source, "jsLib")
-    if source.get("jsLibTooLong") or len(lib) > 60000:
+    if source.get("jsLibTooLong") or len(lib) > 300000:
         raise Unsupported("脚本库过长")
     extra = headers(source.get("safeHeaders"), scope.base)
     scope.env["safeHeaders"] = json.dumps(extra)
@@ -639,11 +656,8 @@ def execute(source, key, read, ctx, opts):
             )
         target = url if isinstance(url, Request) else Request(url)
         if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:
-            target = Request(
-                target.url,
-                target.body,
-                tuple((extra | dict(target.headers)).items()),
-                target.web_view,
+            target = replace(
+                target, headers=tuple((extra | dict(target.headers)).items())
             )
         if stage == 3 and "content" not in parsed:
             page = (target.url, None)

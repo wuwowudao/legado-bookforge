@@ -1,5 +1,6 @@
 """One variable scope per entry point. No executable host objects reach QuickJS."""
 
+import hashlib
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 from fetch import FetchTimeout, Problem, Reader
 
@@ -54,14 +55,17 @@ def feature(name):
         ctx.features.add(name)
 
 
-def check_script(script):
-    if not script.strip() or len(script) > 24000:
+def check_script(script, *, library=False):
+    if not script.strip() or len(script) > (300000 if library else 24000):
         raise Unsupported("脚本为空或过长")
     if re.search(r"\beval\s*\(", script):
         raise Unsupported("需要动态执行代码（eval），请在阅读客户端复核")
+    # Only the ArrayList adapter is provided. No Java class loader is exposed.
+    scan = re.sub(r"\bPackages\.java\.util\.ArrayList\s*\(", "ArrayList(", script)
+    scan = re.sub(r"\btypeof\s+Packages\b", "typeof PackagesShim", scan)
     if re.search(
-        r"\b(?:Packages|JavaImporter|importClass|importPackage|javax?|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:(?-i:Function)|require|import)\s*\(|^\s*throw\b",
-        script,
+        r"\b(?:Packages|JavaImporter|importClass|importPackage|javax|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:(?-i:Function)|require|import)\s*\(|^\s*throw\b",
+        scan,
         re.IGNORECASE,
     ):
         raise Unsupported("需客户端脚本环境、登录或外部脚本")
@@ -72,13 +76,13 @@ def check_script(script):
             "md5Encode", "md5Encode16", "base64Encode", "base64Decode", "strToBase64",
             "getElements", "getElement", "getStringList", "setContent", "toNumChapter",
             "base64DecodeToString", "base64DecodeBase64", "timeFormat", "timeFormatUTC",
-            "randomUUID",
+            "randomUUID", "startBrowser", "getCookie", "digestHex",
         },
         "cache": {"get", "put"},
         "cookie": {"getCookie", "setCookie", "removeCookie", "setCookieWithExpires", "getHeader"},
-        "source": {"get", "put", "putVariable", "header", "bookSourceType", "getKey", "key", "getVariable", "setVariable", "bookSourceUrl"},
+        "source": {"get", "put", "putVariable", "header", "bookSourceType", "getKey", "key", "getLoginHeader", "getVariable", "setVariable", "bookSourceUrl"},
     }
-    for kind, fn in re.findall(r"\b(java|cache|cookie|source)\s*\.\s*(\w+)", script):
+    for kind, fn in re.findall(r"\b(java|cache|cookie|source)\s*\.\s*(\w+)", scan):
         if fn not in allowed[kind]:
             raise Unsupported(f"需客户端接口 {kind}.{fn}")
     feature("JavaScript")
@@ -126,7 +130,7 @@ def _script_select(html, css):
     return element_data(nodes)
 
 
-def element_data(nodes, *, index_classes=False):
+def element_data(nodes, *, index_classes=False, index_links=False):
     rows = []
     size = 0
     for node in nodes:
@@ -141,8 +145,12 @@ def element_data(nodes, *, index_classes=False):
                 {name for tag in [node, *node.find_all(class_=True)]
                  for name in tag.get("class", [])}
             )
+        links = None
+        if index_links and len(outer) <= 4000:
+            links = element_data(node.find_all("a", limit=40))
         rows.append(
             {
+                "links": links,
                 "label": label if len(label) <= 4000 else None,
                 "classes": classes,
                 "text": node.get_text(" ", strip=True)[:4000],
@@ -172,10 +180,10 @@ def _convert(kind, text):
     return CONVERTERS[kind].convert(text[:200000])
 
 
-def _script_fetch(url, body, ctx, *, metadata=False):
+def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
     from fetch import Request, clean
 
-    if metadata and re.search(r",\s*\{", url):
+    if body is None and re.search(r",\s*\{", url):
         from requests_legacy import make_request
 
         # Treat constructed options as data only. Nested scripts are not allowed.
@@ -187,11 +195,30 @@ def _script_fetch(url, body, ctx, *, metadata=False):
         target = request.url if isinstance(request, Request) else request
     else:
         target = clean(url)
-        request = target if body is None else Request(target, body.encode("utf-8"))
+        request = target
+        if body is not None:
+            from requests_legacy import headers
+
+            if (
+                urlsplit(target).hostname != urlsplit(ctx.base).hostname
+                or len(body.encode("utf-8")) > 16384
+                or re.search(
+                    r"(?i)(?:^|/)(?:delete|login|logout|register|upload|admin|submit|update|pay|order)(?:[./]|$)",
+                    urlsplit(target).path,
+                )
+            ):
+                raise Unsupported("脚本表单只支持同站公开查询")
+            fields = headers(extra, ctx.base)
+            fields.setdefault(
+                "Content-Type",
+                "application/json" if body.lstrip().startswith(("{", "["))
+                else "application/x-www-form-urlencoded",
+            )
+            request = Request(target, body.encode("utf-8"), tuple(fields.items()))
     reader = ctx.reader or Reader(timeout=20)
     try:
         dest, doc = reader(request)
-    except FetchTimeout:
+    except (FetchTimeout, Unsupported):
         raise
     except Problem as exc:
         raise ScriptFetchError(f"脚本请求失败：{exc}") from None
@@ -209,6 +236,19 @@ def _script_fetch(url, body, ctx, *, metadata=False):
 def _host_value(ctx, request, root):
     kind = request.get("kind")
     payload = request.get("payload")
+    if kind == "encode":
+        text, charset = json.loads(payload)
+        if not isinstance(charset, str) or charset.lower() not in (
+            "utf-8", "utf8", "gbk", "gb2312", "gb18030", "big5"
+        ):
+            raise Unsupported("不支持此字符编码")
+        return quote_plus(str(text), safe="*", encoding=charset).replace("~", "%7E")
+    if kind == "digest":
+        text, algorithm = json.loads(payload)
+        name = str(algorithm).lower().replace("-", "")
+        if name not in ("sha1", "sha224", "sha256", "sha384", "sha512", "md5"):
+            raise Unsupported("不支持此摘要格式")
+        return hashlib.new(name, str(text).encode("utf-8")).hexdigest()
     if kind == "interactive":
         raise Unsupported("当前页面需要在阅读客户端手动验证")
     if kind == "webView":
@@ -232,8 +272,10 @@ def _host_value(ctx, request, root):
     if kind in ("ajax", "connect"):
         return _script_fetch(str(payload or ""), None, ctx, metadata=kind == "connect")
     if kind == "post":
-        url, body = json.loads(payload or '["",""]')
-        return _script_fetch(str(url), str(body), ctx)
+        url, body, metadata, extra = json.loads(payload)
+        return _script_fetch(
+            str(url), str(body), ctx, metadata=bool(metadata), extra=extra
+        )
     if kind in ("t2s", "s2t"):
         return _convert(kind, str(payload or ""))
     if kind == "remove":
@@ -277,7 +319,7 @@ def calculate(script, result="", *, root=None, rows=None):
     if ctx.js_count > 150:
         raise Unsupported("单入口脚本次数超过上限")
     if ctx.js_lib:
-        check_script(ctx.js_lib)
+        check_script(ctx.js_lib, library=True)
         feature("脚本库")
     body = (ctx.js_lib + "\n;\n" + script) if ctx.js_lib else script
     host = {}
@@ -366,10 +408,11 @@ def expand(raw, lookup=None, encode=None, static=False, address=False):
         elif expr in (
             "encodeURIComponent(key)",
             "java.encodeURIComponent(key)",
-            "java.encodeURI(key)",
         ):
             # The expression already performs UTF-8 component escaping.
             return quote(ctx.env["key"], safe="~()*!.'-")
+        elif re.fullmatch(r"java\.encodeURI\(key(?:,\s*['\"][\w-]+['\"])?\)", expr):
+            return "1" if static else as_text(calculate(expr))
         elif expr in ("page", "key", "key2", "baseUrl"):
             val = ctx.env[expr]
         elif expr in ("source.key", "source.getKey()", "source.bookSourceUrl"):

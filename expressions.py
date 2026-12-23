@@ -83,6 +83,8 @@ def substitute(text, rule):
     pattern, repl, only_first = rule
     if "{{" in pattern:
         pattern = expand(pattern, encode=lambda v: regex.escape(v) if v else "(?!)")
+    if "{{" in repl:
+        repl = expand(repl)
     # A leading all-character scan up to a literal either matches from the
     # current position or cannot match anywhere later. Anchor just that
     # alternative so a missing marker doesn't rescan every suffix.
@@ -632,7 +634,7 @@ def script_query(root, payload):
                 raise Unsupported("脚本提取的字符串过长")
             strings.append(text)
         return strings
-    if method in ("getElement", "getElements"):
+    if method in ("getElement", "getElements", "elementsWithLinks"):
         from rule_context import element_data
 
         nodes = select(root, parse(query), limit=40 if method == "getElement" else 3000)
@@ -642,7 +644,9 @@ def script_query(root, payload):
         ]
         if not all(isinstance(node, Tag) for node in nodes):
             raise Unsupported("脚本元素查询仅支持 HTML 节点")
-        return element_data(nodes, index_classes=True)
+        return element_data(
+            nodes, index_classes=True, index_links=method == "elementsWithLinks"
+        )
     raise Unsupported("未知的脚本查询")
 
 

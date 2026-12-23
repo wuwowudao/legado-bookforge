@@ -1010,12 +1010,20 @@ async function digestSource(input) {
   ).join("");
 }
 $("native").onclick = () => {
-  const targets = visible().filter(needsDevice);
+  const scope = visible();
+  const targets = scope.filter(needsDevice);
+  const candidates = scope.filter(r => needsDevice(r) || r.status === "pending");
+  const direct = window.bookforgeRequest || ["localhost", "127.0.0.1"].includes(location.hostname);
   const partial = targets.filter((r) => r.status === "pending").length;
   dialog(
     "阅读客户端复检",
     `
   <p>当前范围有 <b>${targets.length}</b> 个书源需要阅读客户端。${partial ? "其中 " + partial + " 个仍可在网页端检验部分入口。" : ""}手机可以执行网页端无法处理的安卓接口或 WebView 规则。请先确认书源可信。</p>
+  ${direct ? `<h3>直接连接阅读</h3>
+  <p>手机须已保存同一版本书源，并开启阅读 Web 服务。先核对，再开始。有效结果自动写回工坊，未匹配项保持原状。校验将更新手机上的校验状态和耗时。</p>
+  ${candidates.length > targets.length ? `<label><input type="checkbox" id="includePending" ${targets.length ? "" : "checked disabled"}> 同时检验其余待联网书源（${candidates.length - targets.length}）</label>` : ""}
+  <button id="connectDevice" class="primary" ${candidates.length ? "" : "disabled"}>直连阅读</button>
+  <p>若不方便直连，也可按下面的步骤使用本地复检页。</p>` : ""}
   <h3>1. 导出待复检书源</h3>
   <p>将文件保存在本机。请在阅读中确认同一版本的书源已保存。批量导入前请备份，避免覆盖已有规则。</p>
   <button class="outline" id="deviceExport" ${targets.length ? "" : "disabled"}>导出待复检 JSON（${targets.length}）</button>
@@ -1034,13 +1042,41 @@ $("native").onclick = () => {
       "阅读待复检-" + targets.length + ".json",
     );
   $("readDevice").onclick = () => $("deviceReceipt").click();
+  const workspaceRows = rows;
+  const error = $("deviceError");
+  if (direct) $("connectDevice").onclick = () => {
+    const selected = $("includePending")?.checked ? candidates : targets;
+    if (!selected.length || rows !== workspaceRows || busy) return;
+    const frame = document.createElement("iframe");
+    frame.id = "deviceFrame";
+    frame.title = "直连阅读";
+    frame.onload = () => {
+      if (!frame.contentWindow?.attachDeviceCheck) {
+        error.textContent = "无法加载直连页面，请关闭后使用本地复检页。";
+        return;
+      }
+      frame.contentWindow.attachDeviceCheck({
+        sources: selected.map(r => r.input),
+        key: $("checkKey").value.trim(),
+        native: window.bookforgeRequest,
+        apply: payload => applyReceipt(payload, selected),
+      });
+    };
+    frame.src = "/static/legado-device.html";
+    $("body").replaceChildren(frame, error);
+    document.querySelector("dialog").addEventListener("close", () => frame.remove(), {once:true});
+  };
   $("deviceReceipt").onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    const workspaceRows = rows,
-      error = $("deviceError");
+    const file = e.target.files[0];
+    if (!file) return;
     try {
-      const payload = JSON.parse(await f.text());
+      await applyReceipt(JSON.parse(await file.text()), workspaceRows.filter(needsDevice));
+    } catch {
+      error.textContent = "回执 JSON 格式错误";
+    }
+  };
+  async function applyReceipt(payload, selected) {
+    try {
       const map = {
         PASSED: "passed",
         FAILED: "failed",
@@ -1067,7 +1103,8 @@ $("native").onclick = () => {
         verified.set(item.id, item);
       }
       const pairs = [];
-      for (const r of workspaceRows.filter(needsDevice)) {
+      for (const r of selected) {
+        if (!needsDevice(r) && r.status !== "pending") continue;
         const receipt = verified.get(await digestSource(r.input));
         if (receipt && receipt.checkedAt > (r.deviceAt || 0))
           pairs.push([r, receipt]);
@@ -1132,7 +1169,10 @@ function requestFor(r, repair, rules) {
     source[k] = r.input[k];
   // Do not upload a library the engine will reject, or execute a truncated copy.
   const lib = typeof r.input.jsLib === "string" ? r.input.jsLib.trim() : r.input.jsLib;
-  if (typeof lib === "string" && (lib.length > 120000 || [...lib].length > 60000))
+  if (typeof lib === "string" && (
+    lib.length > 600000 || [...lib].length > 300000 ||
+    new TextEncoder().encode(JSON.stringify(lib)).length > 768 * 1024
+  ))
     source.jsLibTooLong = true;
   else if (lib) source.jsLib = lib;
   if (r.input.header) {

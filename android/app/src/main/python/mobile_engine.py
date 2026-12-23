@@ -46,7 +46,13 @@ def check(item, preflight=False, explain=False):
 
 
 def dispatch(endpoint, payload):
-    if endpoint == "categories":
+    if endpoint == "legado":
+        from legado_local import check_device
+
+        if len(payload.encode()) > 8 * 1024 * 1024:
+            raise Problem("复检书源过多，请缩小范围")
+        result = check_device(json.loads(payload))
+    elif endpoint == "categories":
         result = catalog()
     else:
         if len(payload.encode()) > 1024 * 1024:

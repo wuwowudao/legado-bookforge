@@ -50,6 +50,13 @@ public class MobileTest {
         assertEquals("你好", text);
     }
 
+    @Test public void renderSubmittedSearch() throws Exception {
+        WebEngine.init(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        String href = WebEngine.renderResponse("https://books.example.org/query/", 30,
+                "document.querySelector('a').href", "<a href='book'>第一本</a>");
+        assertEquals("https://books.example.org/query/book", href);
+    }
+
     @Test public void webViewOuterHtml() throws Exception {
         Instrumentation inst = InstrumentationRegistry.getInstrumentation();
         WebEngine.init(inst.getTargetContext());
@@ -73,6 +80,8 @@ public class MobileTest {
             assertEquals("true", eval(activity, "(() => {const s=requestFor(rows[0],false,[]).source;"
                 + "return !!s.jsLib && !s.loginUrl && s.ruleToc.nextTocUrl==='a@href'"
                 + " && s.ruleContent.nextContentUrl==='.next@href'})()"));
+            eval(activity, "$('native').click(); $('connectDevice').click()");
+            waitFor(activity, "$('deviceFrame')?.contentDocument?.getElementById('host')?.value === 'http://127.0.0.1:1122'");
             waitFor(activity, "document.documentElement.scrollWidth <= innerWidth+1");
         }
     }

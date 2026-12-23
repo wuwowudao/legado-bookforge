@@ -168,6 +168,26 @@
         session = null,
         stopping = false,
         busy = false;
+      // The packaged app and loopback UI supply the selected rows directly.
+      // A downloaded copy still works entirely on its own.
+      let embedded = null;
+      window.attachDeviceCheck = (options) => {
+        if (window === window.parent || embedded) return;
+        embedded = options;
+        el("file").closest("label").hidden = true;
+        el("file").closest("label").style.display = "none";
+        document.querySelector("header").hidden = true;
+        document.querySelector("h1").hidden = true;
+        document.querySelector("main").style.cssText = "padding: 4px; margin: 0";
+        el("key").value = options.key || "我的";
+        if (options.native) {
+          el("host").value = "http://127.0.0.1:1122";
+          el("host").placeholder = "同机阅读地址，仅支持 127.0.0.1";
+        }
+        el("results").textContent = "写回工坊";
+        el("passed").hidden = true;
+        say("已选 " + options.sources.length + " 条，请核对手机书源");
+      };
       const inputs = ["file", "host", "key", "token"];
       function lock(on) {
         busy = on;
@@ -205,6 +225,8 @@
           )
         )
           throw Error("只接受本机或局域网 IPv4 服务地址，不要填写路径");
+        if (embedded?.native && (u.protocol !== "http:" || u.hostname !== "127.0.0.1" || Number(u.port) < 1024))
+          throw Error("安卓直连只支持同机阅读，请填写 http://127.0.0.1 和阅读端口");
         if (!el("token").value.trim())
           throw Error("请填写手机上配置的 Web 书源访问令牌");
         return u.origin;
@@ -213,6 +235,14 @@
         const base = origin();
         const headers = { "x-legado-token": el("token").value.trim() };
         if (data) headers["Content-Type"] = "application/json; charset=utf-8";
+        if (embedded?.native) {
+          const result = await embedded.native("legado", {
+            port: Number(new URL(base).port), path, data,
+            token: headers["x-legado-token"],
+          });
+          if (!result.isSuccess) throw Error(result.errorMsg || "阅读接口不可用");
+          return result.data;
+        }
         const response = await fetch(base + path, {
           headers,
           credentials: "omit",
@@ -300,8 +330,8 @@
         lock(true);
         try {
           origin();
-          if (!el("file").files[0]) throw Error("请先选择待复检文件");
-          const raw = JSON.parse(
+          if (!embedded && !el("file").files[0]) throw Error("请先选择待复检文件");
+          const raw = embedded ? embedded.sources : JSON.parse(
             (await el("file").files[0].text()).replace(/^\uFEFF/, ""),
           );
           const src = Array.isArray(raw) ? raw : [raw];
@@ -321,7 +351,7 @@
                   JSON.stringify(part.map((s) => s.bookSourceUrl)),
                 ),
             );
-            if (!Array.isArray(data.sources) || !Array.isArray(data.states))
+            if (!Array.isArray(data?.sources) || !Array.isArray(data?.states))
               throw Error("客户端缺少书源版本信息");
             for (const original of part) {
               const url = original.bookSourceUrl;
@@ -395,22 +425,24 @@
             keyword: key,
             sources: items.map((x) => x.phone),
           });
-          if (!start.sessionToken || !start.sourceRevisions)
+          if (!start?.sessionToken || !start.sourceRevisions)
             throw Error("客户端没有返回检验会话");
           session = start.sessionToken;
           lock(true);
           const pending = new Map(items.map((x) => [x.url, x]));
-          while (pending.size) {
+          while (pending.size && (!embedded || window.frameElement?.isConnected)) {
             say("客户端检验中　" + finished.length + " / " + items.length);
             const data = await call("/getBookSourceCheckStates");
             if (data.sessionToken && data.sessionToken !== session)
               throw Error("设备会话已更换，已停止读取");
+            if (!Array.isArray(data.states)) throw Error("客户端未返回校验状态");
             for (const state of data.states) {
               const row = pending.get(state.bookSourceUrl);
               if (
                 !row ||
                 !Object.hasOwn(statuses, state.status) ||
-                !(state.checkedAt > 0) ||
+                !Number.isSafeInteger(state.checkedAt) ||
+                state.checkedAt <= (row.state.checkedAt || 0) ||
                 !state.revision ||
                 row.state.revision === state.revision ||
                 start.sourceRevisions[row.url] !== state.sourceRevision ||
@@ -450,6 +482,8 @@
           session = null;
           el("token").value = "";
           lock(false);
+          if (embedded && finished.length && window.frameElement?.isConnected)
+            await embedded.apply(receipt());
         }
       };
       function save(v, name) {
@@ -461,14 +495,14 @@
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       }
-      el("results").onclick = () =>
-        save(
-          {
-            format: "bookforge-legado-1",
-            results: finished.map(({ original, ...rest }) => rest),
-          },
-          "阅读客户端复检回执",
-        );
+      const receipt = () => ({
+        format: "bookforge-legado-1",
+        results: finished.map(({ original, ...rest }) => rest),
+      });
+      el("results").onclick = () => {
+        if (embedded) embedded.apply(receipt());
+        else save(receipt(), "阅读客户端复检回执");
+      };
       el("passed").onclick = () =>
         save(
           finished.filter((r) => r.status === "PASSED").map((r) => r.original),

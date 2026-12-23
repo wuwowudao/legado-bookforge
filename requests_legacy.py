@@ -171,6 +171,8 @@ def make_request(raw, mode):
         "headers",
         "header",
         "webview",
+        "webjs",
+        "webviewdelaytime",
         "type",
         "retry",
     }
@@ -185,8 +187,14 @@ def make_request(raw, mode):
     ):
         raise Unsupported("需要 WebView 或其他动态请求选项")
     use_webview = wv in ("true", "1")
-    if use_webview and str(opts.get("method", "GET")).upper() != "GET":
-        raise Unsupported("WebView 仅支持 GET 请求")
+    web_js = opts.get("webjs") or ""
+    delay = str(opts.get("webviewdelaytime", 600))
+    if not isinstance(web_js, str) or len(web_js) > 24000 or (
+        not use_webview and (web_js or "webviewdelaytime" in opts)
+    ):
+        raise Unsupported("需要有效的 WebView 脚本选项")
+    if not re.fullmatch(r"[0-9]{1,5}", delay) or int(delay) > 10000:
+        raise Unsupported("WebView 等待时间应在 0 到 10000 毫秒之间")
     charset = str(opts.get("charset") or "utf-8").lower().replace("gb2312", "gb18030")
     if charset not in ("utf-8", "utf8", "gbk", "gb18030", "big5"):
         raise Unsupported("不支持此字符编码")
@@ -272,7 +280,10 @@ def make_request(raw, mode):
         elif opts.get("body"):
             raise Unsupported("GET 不能附带请求体")
         if h or body is not None or use_webview:
-            return Request(url, body, tuple(h.items()), web_view=use_webview)
+            return Request(
+                url, body, tuple(h.items()), web_view=use_webview,
+                web_js=web_js, wait_ms=int(delay),
+            )
         return url
     except UnicodeError:
         raise Problem("关键词或参数不适用于指定的编码") from None
