@@ -224,6 +224,11 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
         raise ScriptFetchError(f"脚本请求失败：{exc}") from None
     from expressions import raw_text
 
+    if (
+        isinstance(doc, dict) and doc.get("status") in (0, "0")
+        and not doc.get("data") and doc.get("message") == "不支持该客户端访问"
+    ):
+        raise Unsupported("站点要求使用指定客户端，请在阅读内复核")
     text = raw_text(doc)
     if len(text) > 2_000_000:
         raise Unsupported("脚本请求的内容过大")

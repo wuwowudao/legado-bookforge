@@ -204,6 +204,24 @@ class LegadoCompatTest(TestCase):
         )
         self.assertEqual(check_content("序"), "序")
 
+    def test_navigation_is_not_chapter_text(self):
+        for content in (
+            "上一页 目录 下一页",
+            "点击催更(当前:7人正在催更)上一页目录下一页",
+        ):
+            with self.assertRaises(Unsupported):
+                check_content(content)
+        text = "山路到这里就断了。上一页目录下一页"
+        self.assertEqual(check_content(text), text)
+
+    def test_client_only_ajax_does_not_fall_back_to_navigation(self):
+        self.session.reader = lambda req: (
+            HOME,
+            {"status": 0, "message": "不支持该客户端访问", "data": []},
+        )
+        with self.assertRaisesRegex(Unsupported, "指定客户端"):
+            calculate("java.ajax(source.key)")
+
     def test_no_login_or_browser_side_effect(self):
         self.assertEqual(
             calculate(
