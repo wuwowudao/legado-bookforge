@@ -54,7 +54,7 @@ jobs:
           echo "$APK_SHA  $apk" | sha256sum -c -
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" verify --verbose --print-certs "$apk" > signature.txt
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 23d31d3d57bfce771788b42c6d1af760c4e323b9d0ad5bb4a6f3d92341c2f497' signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 78163e5193190aa6b0b5b59865d102c3704b342de5b7e819dab0f197d03b549e' signature.txt
           "$tools/aapt" dump badging "$apk" > badging.txt
           grep -F "package: name='io.github.wuwowudao.bookforge'" badging.txt
           grep -F "versionName='${TAG#v}'" badging.txt
