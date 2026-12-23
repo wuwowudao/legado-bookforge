@@ -510,9 +510,175 @@ class WebViewRuleTest(unittest.TestCase):
         import fetch
 
         def refuse(*args, **kwargs):
-            raise fetch.Problem("WebView 规则需要在安卓端检验")
+            raise fetch.WebViewUnavailable("WebView 规则需要在安卓端检验")
 
         with patch("fetch.web_view", side_effect=refuse):
             result = verify(self.source(), reader=self.read, options={"discovery": False})
         self.assertEqual(result["status"], "unsupported")
         self.assertIn("安卓", result["error"])
+
+
+class WebViewPaginationTest(unittest.TestCase):
+    """多页正文 + WebView 选项；桌面环境用 mock 模拟安卓宿主。"""
+
+    HOME = "https://books.example.org/"
+    RULE = (
+        "#chaptercontent@textNodes## \\(\\d+\\/\\d+页\\)\n<js>\n"
+        "Array.from({ length: 2 }, (_, i) => "
+        "baseUrl.replace(/\\.html/g, '_' + (i + 2) + '.html,{\"webView\": true}'))\n"
+        "</js>"
+    )
+
+    def setUp(self):
+        self.pages = {
+            self.HOME + "list": '<div class="list"><a href="/b/1.html">书一</a></div>',
+            self.HOME + "b/1.html": '<h1>书一</h1><div class="toc"><a href="/c/1.html">第一章</a></div>',
+            self.HOME + "c/1.html": '<div id="chaptercontent">' + "甲" * 60 + " (1/3页)</div>",
+        }
+        self.rendered = {
+            self.HOME + "c/1_2.html": '<div id="chaptercontent">' + "乙" * 60 + " (2/3页)</div>",
+            self.HOME + "c/1_3.html": '<div id="chaptercontent">' + "丙" * 60 + " (3/3页)</div>",
+        }
+        self.web_calls = []
+
+    def read(self, target):
+        url = getattr(target, "url", target)
+        return url, BeautifulSoup(self.pages[url], "html.parser")
+
+    def web(self, url, script="", wait_ms=600):
+        self.web_calls.append(url)
+        return self.rendered[url]
+
+    def source(self):
+        return {
+            "bookSourceName": "多页 WebView",
+            "bookSourceUrl": self.HOME,
+            "enabled": True,
+            "enabledExplore": True,
+            "exploreUrl": "书目::" + self.HOME + "list",
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleExplore": {"bookList": ".list a", "name": "text", "bookUrl": "href"},
+            "ruleToc": {
+                "chapterList": ".toc a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+            },
+            "ruleContent": {"content": "#chaptercontent@textNodes", "nextContentUrl": self.RULE},
+        }
+
+    def test_paginated_webview_content(self):
+        with patch("fetch.web_view", side_effect=self.web):
+            result = verify(self.source(), reader=self.read, options={"search": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(self.web_calls, [self.HOME + "c/1_2.html", self.HOME + "c/1_3.html"])
+        self.assertIn("203 字", result["steps"][-1]["note"])
+
+    def test_webview_unavailable_on_desktop(self):
+        import fetch
+
+        def refuse(*args, **kwargs):
+            raise fetch.WebViewUnavailable("WebView 规则需要在安卓端检验")
+
+        with patch("fetch.web_view", side_effect=refuse):
+            result = verify(self.source(), reader=self.read, options={"search": False})
+        self.assertEqual(result["status"], "unsupported")
+        self.assertIn("安卓", result["error"])
+
+    def test_next_links_parses_array_and_options(self):
+        from verification import next_links
+
+        soup = BeautifulSoup(
+            '<div id="chaptercontent">' + "甲" * 60 + " (1/3页)</div>", "html.parser"
+        )
+        from expressions import parse
+
+        parsed = parse(self.RULE, True)
+        from rule_context import Session, current
+
+        sess = Session(self.HOME + "c/1.html", "", False)
+        sess.base = self.HOME + "c/1.html"
+        token = current.set(sess)
+        try:
+            links = next_links(soup, parsed, self.HOME + "c/1.html")
+        finally:
+            current.reset(token)
+        self.assertEqual(
+            links,
+            [(self.HOME + "c/1_2.html", True), (self.HOME + "c/1_3.html", True)],
+        )
+
+    def test_reader_routes_webview_request(self):
+        import fetch
+
+        reader = Reader(timeout=20)
+        with (
+            patch("fetch.web_view", return_value='<div id="x">渲染</div>') as rendered,
+            patch("fetch.download", side_effect=AssertionError),
+        ):
+            url, doc = reader(Request(self.HOME + "c/1_2.html", web_view=True))
+        self.assertEqual(url, self.HOME + "c/1_2.html")
+        self.assertEqual(doc.select_one("#x").get_text(), "渲染")
+        rendered.assert_called_once()
+
+    def test_make_request_marks_webview(self):
+        from requests_legacy import make_request
+        from rule_context import Session, current
+
+        sess = Session(self.HOME, "", False)
+        sess.base = self.HOME
+        token = current.set(sess)
+        try:
+            req = make_request('/find,{"webView": true}', "发现")
+        finally:
+            current.reset(token)
+        self.assertEqual(req.web_view, True)
+        self.assertEqual(req.url, self.HOME + "find")
+
+    def test_webview_cache(self):
+        import fetch
+
+        fetch._WEB_CACHE.clear()
+        with patch("fetch._render_web_view", return_value="<html></html>") as render:
+            self.assertEqual(fetch.web_view("https://a.example.org/"), "<html></html>")
+            self.assertEqual(fetch.web_view("https://a.example.org/"), "<html></html>")
+        render.assert_called_once()
+        fetch._WEB_CACHE.clear()
+
+
+class WebViewEntryTest(unittest.TestCase):
+    """searchUrl 带 {"webView": true} 选项时整条入口都走 WebView。"""
+
+    HOME = "https://books.example.org/"
+
+    def test_webview_search_entry(self):
+        pages = {
+            self.HOME + "find": '<div class="book-list"><a href="/b/1">春天</a></div>',
+            self.HOME + "b/1": '<h1>春天</h1><div class="chapters"><a href="/c/1">第一章</a></div>',
+            self.HOME + "c/1": '<div id="content">' + "甲" * 80 + "</div>",
+        }
+        rendered = []
+
+        def web(url, script="", wait_ms=600):
+            rendered.append(url)
+            return pages[url]
+
+        def download(request, end, addresses):
+            return request.url, pages[request.url]
+
+        src = {
+            "bookSourceName": "WebView 搜索",
+            "bookSourceUrl": self.HOME,
+            "searchUrl": '/find,{"webView": true}',
+            "ruleSearch": {"bookList": ".book-list a", "name": "text", "bookUrl": "href"},
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {"chapterList": ".chapters a", "chapterName": "text", "chapterUrl": "href"},
+            "ruleContent": {"content": "#content@text"},
+        }
+
+        with (
+            patch("fetch.web_view", side_effect=web),
+            patch("fetch.download", side_effect=download),
+        ):
+            result = verify(src, options={"discovery": False})
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertIn(self.HOME + "find", rendered)

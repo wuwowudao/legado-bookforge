@@ -20,9 +20,9 @@ from expressions import (
     transformation,
     value,
 )
-from fetch import FetchTimeout, Problem, Reader, Request, clean
+from fetch import FetchTimeout, Problem, Reader, Request, WebViewUnavailable, clean
 from media import detect_media
-from requests_legacy import headers, make_request, script_value
+from requests_legacy import headers, make_request, script_value, split_options
 from rule_context import Session, Unsupported, current, feature
 
 
@@ -314,15 +314,42 @@ def matches_detail_url(base, pattern):
 MAX_PAGES = 4
 
 
-def next_link(doc, rule, base):
-    """按 nextTocUrl / nextContentUrl 规则取下一页地址。"""
-    link = value(doc, rule).strip()
-    if not link:
-        return ""
+def next_links(doc, rule, base):
+    """按 nextTocUrl / nextContentUrl 规则取下一页地址，可返回多个。
+
+    每条可以是带请求选项的地址，例如 `xxx.html,{"webView": true}`。
+    """
+    raw = value(doc, rule, True).strip()
+    if not raw:
+        return []
+    out = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            address, options = split_options(line)
+            if not address:
+                continue
+            opts = {str(k).lower(): v for k, v in options.items()}
+            web = str(opts.get("webview", "")).strip().lower() in ("true", "1")
+            out.append((clean(urljoin(base, address)), web))
+        except Problem:
+            continue
+    return out
+
+
+def load_page(link, web, read):
+    """抓一页；需要 WebView 的页交给安卓端渲染，桌面端明确提示。"""
+    if not web:
+        return read(link)
+    from fetch import web_view
+
     try:
-        return clean(urljoin(base, link))
-    except Problem:
-        return ""
+        html = web_view(link)
+    except WebViewUnavailable as exc:
+        raise Unsupported(str(exc)) from None
+    return link, BeautifulSoup(html, "html.parser")
 
 
 def extend_toc(chapters, parsed, base, doc, ctx):
@@ -331,13 +358,17 @@ def extend_toc(chapters, parsed, base, doc, ctx):
         return chapters
     seen = {url for _, url in chapters}
     url, page = base, doc
-    for _ in range(MAX_PAGES):
-        link = next_link(page, parsed["nextTocUrl"], url)
-        if not link or link in seen:
-            break
+    pending = list(next_links(page, parsed["nextTocUrl"], url))
+    pages = 0
+    while pending and pages < MAX_PAGES:
+        link, web = pending.pop(0)
+        if link in seen:
+            continue
         seen.add(link)
         try:
-            dest, next_doc = read(link)
+            dest, next_doc = load_page(link, web, read)
+        except Unsupported:
+            raise
         except Problem:
             break
         if not isinstance(next_doc, BeautifulSoup):
@@ -346,6 +377,8 @@ def extend_toc(chapters, parsed, base, doc, ctx):
         if not rows:
             break
         chapters.extend(rows)
+        pages += 1
+        pending.extend(next_links(next_doc, parsed["nextTocUrl"], dest))
         url, page = dest, next_doc
     return chapters
 
@@ -355,15 +388,18 @@ def extend_content(content, parsed, base, doc, ctx):
     if not read:
         return content
     seen = {base}
-    url, page = base, doc
     parts = [content]
-    for _ in range(MAX_PAGES):
-        link = next_link(page, parsed["nextContentUrl"], url)
-        if not link or link in seen:
-            break
+    pending = list(next_links(doc, parsed["nextContentUrl"], base))
+    pages = 0
+    while pending and pages < MAX_PAGES:
+        link, web = pending.pop(0)
+        if link in seen:
+            continue
         seen.add(link)
         try:
-            dest, next_doc = read(link)
+            dest, next_doc = load_page(link, web, read)
+        except Unsupported:
+            raise
         except Problem:
             break
         if not isinstance(next_doc, BeautifulSoup):
@@ -374,7 +410,8 @@ def extend_content(content, parsed, base, doc, ctx):
         if not part:
             break
         parts.append(part)
-        url, page = dest, next_doc
+        pages += 1
+        pending.extend(next_links(next_doc, parsed["nextContentUrl"], dest))
     return "\n".join(parts)
 
 
@@ -448,7 +485,7 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
 
         try:
             text = web_view(base, parsed["webJs"]).strip()
-        except Problem as exc:
+        except WebViewUnavailable as exc:
             raise Unsupported(str(exc)) from None
         if not text:
             raise Mismatch("首章内容为空")
@@ -535,7 +572,10 @@ def execute(source, key, read, ctx, opts):
         target = url if isinstance(url, Request) else Request(url)
         if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:
             target = Request(
-                target.url, target.body, tuple((extra | dict(target.headers)).items())
+                target.url,
+                target.body,
+                tuple((extra | dict(target.headers)).items()),
+                target.web_view,
             )
         if stage == 3 and "content" not in parsed:
             page = (target.url, None)
@@ -544,11 +584,14 @@ def execute(source, key, read, ctx, opts):
                 previous_page is not None
                 and target.url == previous_page[0]
                 and target.body is None
+                and not target.web_view
             ):
                 page = previous_page
             else:
                 dest, doc = read(
-                    target if target.headers or target.body is not None else target.url
+                    target
+                    if target.headers or target.body is not None or target.web_view
+                    else target.url
                 )
                 page = dest, document(doc)
             previous_page = page
@@ -609,7 +652,9 @@ def branch(source, key, read, mode, opts, repair, changes, patch):
     except (ValueError, RecursionError) as exc:
         stage = ctx["stage"]
         error = str(exc) if isinstance(exc, Problem) else "书源中的链接或字段格式有误"
-        if isinstance(exc, Unsupported):
+        if isinstance(exc, WebViewUnavailable):
+            status, tag = "unsupported", "暂不支持"
+        elif isinstance(exc, Unsupported):
             status, tag = "unsupported", "暂不支持"
         elif isinstance(exc, FetchTimeout):
             status, tag = "failed", "校验超时"

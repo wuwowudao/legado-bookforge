@@ -51,7 +51,7 @@ def check_script(script):
     if not script.strip() or len(script) > 24000:
         raise Unsupported("脚本为空或过长")
     if re.search(
-        r"\b(?:Packages|JavaImporter|importClass|importPackage|android|javax?|java\.lang|java\.io|java\.net|WebView)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:eval|(?-i:Function)|require|import)\s*\(|^\s*throw\b",
+        r"\b(?:Packages|JavaImporter|importClass|importPackage|android|javax?|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:eval|(?-i:Function)|require|import)\s*\(|^\s*throw\b",
         script,
         re.IGNORECASE,
     ):
