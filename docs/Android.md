@@ -40,8 +40,10 @@ cd android
 
 包名为 `io.github.wuwowudao.bookforge`。每次发布都要递增 `versionCode`，并用原签名密钥签署新版。签名证书 SHA-256 指纹如下。
 
+> v0.3.0 起更换了签名证书，与 v0.2.0 的签名不兼容；已安装 v0.2.0 的设备请先卸载旧版，再安装新版。
+
 ```text
-23d31d3d57bfce771788b42c6d1af760c4e323b9d0ad5bb4a6f3d92341c2f497
+78163e5193190aa6b0b5b59865d102c3704b342de5b7e819dab0f197d03b549e
 ```
 
 在自己的电脑上运行 Android SDK 的 `apksigner`，通过提示输入口令。不要把密钥、密码或未加密的签名材料提交到仓库。
