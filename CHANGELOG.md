@@ -26,6 +26,9 @@
 - 支持目录分页 `ruleToc.nextTocUrl` 与正文多页 `ruleContent.nextContentUrl`：各最多再取 4 页，仍受单站请求上限与超时约束。
 - README 补充脚本能力、分页支持与剩余限制的说明。
 - 安卓端新增 WebView 渲染：`ruleContent.webJs` 交给系统 WebView 执行后取正文，桌面端遇到这类规则会提示改在安卓 App 内检验。
+- 支持请求选项 `{"webView": true}`：安卓端通过系统 WebView 渲染页面后再取 DOM，入口地址（`searchUrl`）与分页链接都可用；桌面端会明确提示「WebView 规则需要在安卓端检验」。
+- `nextTocUrl` / `nextContentUrl` 返回多个地址（脚本数组）时逐个续取，正文按顺序拼接；每条可单独带 `{"webView": true}` 选项，即「多页正文 + WebView 组合」。
+- WebView 渲染结果做 8 条 LRU 缓存，同一地址在一个进程内不会重复渲染。
 
 
 ## v0.2.0 · 安卓版

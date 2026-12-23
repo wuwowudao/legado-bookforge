@@ -150,13 +150,19 @@ def make_request(raw, mode):
         "type",
         "retry",
     }
-    if set(opts) - allowed or str(opts.get("webview", "")).lower() not in (
+    wv = str(opts.get("webview", "")).strip().lower()
+    if set(opts) - allowed or wv not in (
         "",
         "false",
         "0",
         "none",
+        "true",
+        "1",
     ):
         raise Unsupported("需要 WebView 或其他动态请求选项")
+    use_webview = wv in ("true", "1")
+    if use_webview and str(opts.get("method", "GET")).upper() != "GET":
+        raise Unsupported("WebView 仅支持 GET 请求")
     charset = str(opts.get("charset") or "utf-8").lower().replace("gb2312", "gb18030")
     if charset not in ("utf-8", "utf8", "gbk", "gb18030", "big5"):
         raise Unsupported("不支持此字符编码")
@@ -241,8 +247,8 @@ def make_request(raw, mode):
                 raise Unsupported("表单超过大小上限")
         elif opts.get("body"):
             raise Unsupported("GET 不能附带请求体")
-        if h or body is not None:
-            return Request(url, body, tuple(h.items()))
+        if h or body is not None or use_webview:
+            return Request(url, body, tuple(h.items()), web_view=use_webview)
         return url
     except UnicodeError:
         raise Problem("关键词或参数不适用于指定的编码") from None

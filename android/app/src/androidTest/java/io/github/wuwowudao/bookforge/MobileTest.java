@@ -50,6 +50,14 @@ public class MobileTest {
         assertEquals("你好", text);
     }
 
+    @Test public void webViewOuterHtml() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        WebEngine.init(inst.getTargetContext());
+        String html = WebEngine.fetch(
+                "data:text/html,<div id='y'>页面</div>", 200, "");
+        assertTrue(html.contains("id=\"y\""));
+    }
+
     @Test public void importAndPreflight() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");

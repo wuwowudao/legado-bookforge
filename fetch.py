@@ -22,10 +22,17 @@ class FetchTimeout(Problem):
     pass
 
 
-def web_view(url, script="", wait_ms=600):
-    """安卓端用系统 WebView 渲染后再取 DOM 或脚本结果。"""
+class WebViewUnavailable(Problem):
+    pass
+
+
+_WEB_CACHE = {}
+_WEB_CACHE_MAX = 8
+
+
+def _render_web_view(url, script, wait_ms):
     if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
-        raise Problem("WebView 规则需要在安卓端检验")
+        raise WebViewUnavailable("WebView 规则需要在安卓端检验")
     from java import jclass
 
     try:
@@ -36,6 +43,20 @@ def web_view(url, script="", wait_ms=600):
         )
     except Exception as exc:
         raise Problem(f"WebView 渲染失败：{exc}") from None
+
+
+def web_view(url, script="", wait_ms=600):
+    """安卓端用系统 WebView 渲染后再取 DOM 或脚本结果。"""
+    key = (url, script or "", int(wait_ms))
+    if key in _WEB_CACHE:
+        value = _WEB_CACHE.pop(key)
+        _WEB_CACHE[key] = value
+        return value
+    value = _render_web_view(*key)
+    if len(_WEB_CACHE) >= _WEB_CACHE_MAX:
+        _WEB_CACHE.pop(next(iter(_WEB_CACHE)))
+    _WEB_CACHE[key] = value
+    return value
 
 
 def clean(url):
@@ -114,6 +135,7 @@ class Request:
     url: str
     body: bytes | None = None
     headers: tuple = ()
+    web_view: bool = False
 
     @property
     def method(self):
@@ -222,7 +244,11 @@ class Reader:
 
     def __call__(self, url):
         request = url if isinstance(url, Request) else Request(url)
-        start = request = Request(clean(request.url), request.body, request.headers)
+        start = request = Request(
+            clean(request.url), request.body, request.headers, request.web_view
+        )
+        if request.web_view:
+            return self._rendered(start, request)
         for _ in range(5):
             if request in self.cache:
                 return self.cache[request]
@@ -260,3 +286,22 @@ class Reader:
                 self.cache[start] = self.cache[request] = (url, doc)
                 return url, doc
         raise Problem("重定向次数过多")
+
+    def _rendered(self, start, request):
+        if request.body is not None:
+            raise Problem("WebView 不支持 POST 请求")
+        if request in self.cache:
+            return self.cache[request]
+        self.count += 1
+        if time.monotonic() > self.end:
+            raise FetchTimeout("已达到单站时间上限")
+        if self.count > 24:
+            raise Problem("已达到单站请求上限")
+        html = web_view(request.url)
+        if time.monotonic() > self.end:
+            raise FetchTimeout("已达到单站时间上限")
+        doc = BeautifulSoup(html, "html.parser")
+        if self.structured:
+            doc.__dict__["_source_text"] = html
+        self.cache[start] = self.cache[request] = (request.url, doc)
+        return request.url, doc
