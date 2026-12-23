@@ -15,7 +15,7 @@
 
 - 域名解析到代理的 fake-ip（`198.18.0.0/15`）或虚拟组网地址（`100.64.0.0/10`）时，提示改为关闭 fake-ip 或为该域名设置直连，不再笼统地报「禁止访问本机、内网和保留地址」。
 - 只有发现入口的书源在勾选搜索时自动跳过搜索，不再整源判未通过；Actions 批处理的「阅读默认」仍按严格行为执行。
-- 用线上书源合集做了一轮实测，结论见[实测记录](实测记录.md)。
+- 用线上书源合集做了一轮实测，结论见[实测记录](docs/实测记录.md)。
 - 脚本规则不再一律判「不支持」：新增宿主回环，脚本里的 `java.ajax`/`get`/`post` 走本工具已有的受限抓取，`java.t2s`/`s2t` 交给 OpenCC；同时补上 `getElements`、`md5Encode`、`base64*`、`timeFormat`、`randomUUID`，并把 `cookie.*` 当作无状态空实现。
 - 支持书源的 `jsLib` 脚本库，取字段时先加载库再执行规则脚本。
 - 脚本里的 `org.jsoup.Jsoup.parse(html).select(css)` 通过宿主用 BeautifulSoup 求值，返回文本和属性；`Packages.org.jsoup` 同样指向这个实现。
@@ -29,6 +29,13 @@
 - 支持请求选项 `{"webView": true}`：安卓端通过系统 WebView 渲染页面后再取 DOM，入口地址（`searchUrl`）与分页链接都可用；桌面端会明确提示「WebView 规则需要在安卓端检验」。
 - `nextTocUrl` / `nextContentUrl` 返回多个地址（脚本数组）时逐个续取，正文按顺序拼接；每条可单独带 `{"webView": true}` 选项，即「多页正文 + WebView 组合」。
 - WebView 渲染结果做 8 条 LRU 缓存，同一地址在一个进程内不会重复渲染。
+
+### 仓库与文档规范
+
+- README 重构：顶部横幅与状态徽章、目录、功能特点、项目结构、贡献/安全/许可/致谢分区。
+- 新增 `LICENSE`（MIT）、`CONTRIBUTING.md`、`SECURITY.md`、`.editorconfig`、`.github/PULL_REQUEST_TEMPLATE.md`、`.github/ISSUE_TEMPLATE/config.yml` 与 `.github/dependabot.yml`。
+- 详细文档统一收进 `docs/`，并新增 `docs/ARCHITECTURE.md` 说明模块与检验流程。
+- `Bookforge checks` 增加 `pull_request` 触发，PR 提交后自动运行离线测试与冒烟检查。
 
 
 ## v0.2.0 · 安卓版
