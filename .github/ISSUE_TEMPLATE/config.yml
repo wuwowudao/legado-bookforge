@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用说明与常见问题
+    url: https://github.com/wuwowudao/legado-bookforge#如何开始
+    about: 先看 README 的快速开始、校验标准和已知限制。
+  - name: 最新版本与下载
+    url: https://github.com/wuwowudao/legado-bookforge/releases/latest
+    about: 获取最新的 APK 与本地运行包。
+  - name: 报告安全问题
+    url: https://github.com/wuwowudao/legado-bookforge/security/advisories/new
+    about: 请勿在公开 issue 中粘贴令牌、Cookie 或可复现的敏感数据。

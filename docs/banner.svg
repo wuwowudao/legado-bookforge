@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="书源工坊 · Legado Bookforge">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b3d2e"/>
+      <stop offset="0.55" stop-color="#0f5132"/>
+      <stop offset="1" stop-color="#166534"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#dcfce7"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="300" rx="24" fill="url(#bg)"/>
+  <g opacity="0.16" fill="#ffffff">
+    <circle cx="1040" cy="50" r="150"/>
+    <circle cx="1140" cy="270" r="120"/>
+  </g>
+  <g transform="translate(90 72)">
+    <path d="M0 20 C30 0 60 0 80 18 V150 C58 132 30 132 0 150 Z" fill="url(#page)"/>
+    <path d="M160 20 C130 0 100 0 80 18 V150 C102 132 130 132 160 150 Z" fill="url(#page)" opacity="0.9"/>
+    <path d="M80 18 V150" stroke="#14532d" stroke-width="4" opacity="0.5"/>
+    <rect x="16" y="38" width="48" height="5" rx="2.5" fill="#16a34a" opacity="0.55"/>
+    <rect x="16" y="56" width="40" height="5" rx="2.5" fill="#16a34a" opacity="0.4"/>
+    <rect x="16" y="74" width="44" height="5" rx="2.5" fill="#16a34a" opacity="0.4"/>
+    <rect x="100" y="38" width="44" height="5" rx="2.5" fill="#16a34a" opacity="0.55"/>
+    <rect x="100" y="56" width="40" height="5" rx="2.5" fill="#16a34a" opacity="0.4"/>
+  </g>
+  <text x="310" y="140" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="58" font-weight="700" fill="#ffffff">书源工坊</text>
+  <text x="312" y="188" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="26" font-weight="500" letter-spacing="1.5" fill="#bbf7d0">LEGADO BOOKFORGE</text>
+  <text x="312" y="232" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" fill="#d1fae5">公开书目页 → 阅读 3.0 书源 · 自动分类 · 预检 · 检验 · 修复</text>
+</svg>
