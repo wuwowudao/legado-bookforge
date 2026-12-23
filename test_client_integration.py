@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 from android.app.src.main.python.legado_local import check_device
 from app import app
-from expressions import document, parse, value
+from expressions import document, parse, substitute, transformation, value
 from fetch import Problem, Reader
 from requests_legacy import make_request
 from rule_context import Session, Unsupported, calculate, current
@@ -203,6 +203,17 @@ class LegadoCompatTest(TestCase):
             check_content("正文里出现 Access denied"), "正文里出现 Access denied"
         )
         self.assertEqual(check_content("序"), "序")
+
+    def test_missing_marker_keeps_group_numbers(self):
+        rule = transformation(r"(\s|\S)*?引言结束|(标记)##[$2]")
+        self.assertEqual(substitute("正文标记", rule), "正文[标记]")
+        self.assertEqual(substitute("引言结束正文", rule), "[]正文")
+
+    def test_plain_deletion_limit_and_long_chapter(self):
+        rule = transformation(r"(\s|\S)*?引言结束|广告")
+        chapter = "正文" * 60000
+        self.assertEqual(substitute(chapter + "广告", rule), chapter)
+        self.assertEqual(substitute("甲" * 10001, transformation("甲")), "甲")
 
     def test_navigation_is_not_chapter_text(self):
         for content in (
