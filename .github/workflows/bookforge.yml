@@ -63,7 +63,7 @@ jobs:
           .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements.txt
       - name: 读取同一仓库的上次任务
         if: inputs.from_run != ''
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: bookforge-result
           path: previous
