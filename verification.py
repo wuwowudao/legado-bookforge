@@ -189,7 +189,7 @@ def links(page, rule, names, single=True):
         if names == TOC and "isVolume" in rule:
             flag = value(row, rule["isVolume"])
             if flag.lower() not in ("", "false", "0", "null") and (
-                not href or href.startswith(name)
+                not href or href.startswith(name) or "#" in href
             ):
                 continue
         if not href and names[2] in rule:

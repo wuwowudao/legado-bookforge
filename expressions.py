@@ -83,6 +83,12 @@ def substitute(text, rule):
     pattern, repl, only_first = rule
     if "{{" in pattern:
         pattern = expand(pattern, encode=lambda v: regex.escape(v) if v else "(?!)")
+    # A leading all-character scan up to a literal either matches from the
+    # current position or cannot match anywhere later. Anchor just that
+    # alternative so a missing marker doesn't rescan every suffix.
+    prefix = r"(\s|\S)*?"
+    if pattern.startswith(prefix) and re.match(r"\w+\|", pattern[len(prefix) :]):
+        pattern = r"\G" + pattern
     matcher = compile_regex(pattern)
     if not repl and only_first:
         try:
@@ -611,7 +617,7 @@ def script_query(root, payload):
     ):
         raise Unsupported("脚本查询只支持普通选择器")
     if isinstance(html_text, str):
-        root = document(html_text)
+        root = script_row(html_text)
     if root is None:
         raise Unsupported("脚本查询缺少页面")
     if method == "getString":
@@ -636,7 +642,7 @@ def script_query(root, payload):
         ]
         if not all(isinstance(node, Tag) for node in nodes):
             raise Unsupported("脚本元素查询仅支持 HTML 节点")
-        return element_data(nodes)
+        return element_data(nodes, index_classes=True)
     raise Unsupported("未知的脚本查询")
 
 

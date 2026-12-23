@@ -137,6 +137,22 @@ class CompatibilityTest(unittest.TestCase):
         )
         self.assertIn("5 字", self.passes()["steps"][-1]["note"])
 
+    def test_java_lists_support_is_empty(self):
+        self.source["ruleContent"]["content"] = (
+            "@js:java.getElements('.missing').isEmpty() && "
+            "!java.getStringList('div@text').isEmpty() && "
+            "java.getElement('.missing').isEmpty() ? '正文' : ''"
+        )
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_missing_intro_marker_in_long_chapter(self):
+        from expressions import substitute, transformation
+
+        rule = transformation(r"(\s|\S)*?前言结束|广告")
+        self.assertEqual(substitute("正文" * 5000 + "广告尾", rule), "正文" * 5000 + "尾")
+        self.assertEqual(substitute("开头广告\n前言结束正文广告尾", rule), "正文尾")
+        self.assertEqual(substitute("甲前言结束乙前言结束丙", rule), "丙")
+
     def test_encoded_keyword_is_not_escaped_twice(self):
         self.source["searchUrl"] = "/find?q={{encodeURIComponent(key)}}"
         self.pages[HOME + "find?q=%E6%98%A5%20%2B"] = LIST
@@ -209,6 +225,34 @@ class CompatibilityTest(unittest.TestCase):
             """@js:java.getElement('#content').text()+java.getElement('#p').attr('id')"""
         )
         self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+
+    def test_set_content_keeps_element_and_skips_volume_preview(self):
+        self.pages[HOME + "novel/1"] = (
+            '<h1>书</h1><div class="chapters">'
+            '<a class="heading" href="/overview#preface">卷一</a>'
+            '<a href="a"><span>第一章</span></a>'
+            + '<a href="b">二</a>' * 60 + '</div>'
+        )
+        self.source["ruleToc"].update(
+            chapterList="""@js:java.getElements('.chapters a').toArray().map(el => {
+                java.setContent(el);
+                return {title:java.getString('text'), url:java.getString('href'),
+                        volume:!java.getElements('class.heading').isEmpty()};
+            })""",
+            chapterName="title", chapterUrl="url", isVolume="volume",
+        )
+        self.assertEqual(self.passes()["branches"][0]["chapter"], "第一章")
+
+    def test_deferred_class_selection_keeps_original_row(self):
+        self.pages[HOME + "novel/a"] = '<div><span class="by">甲</span></div>'
+        self.source["ruleContent"]["content"] = """@js:
+            java.setContent(java.getElements("div")[0]);
+            const found = java.getElements("class.by");
+            java.setContent("<div>乙</div>");
+            !found.isEmpty() && Object.keys(found).length === 1 &&
+              found.size() === 1 ? found.get(0).text() : ""
+        """
+        self.assertIn("1 字", self.passes()["steps"][-1]["note"])
 
     def test_host_selector_cannot_run_nested_scripts(self):
         self.source["ruleContent"]["content"] = """@js:java.getString("@js:result")"""

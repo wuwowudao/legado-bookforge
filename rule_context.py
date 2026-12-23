@@ -126,7 +126,7 @@ def _script_select(html, css):
     return element_data(nodes)
 
 
-def element_data(nodes):
+def element_data(nodes, *, index_classes=False):
     rows = []
     size = 0
     for node in nodes:
@@ -134,8 +134,17 @@ def element_data(nodes):
         size += len(outer)
         if size > 2_000_000:
             raise Unsupported("脚本提取的元素过大")
+        label = node.get_text("", strip=True)
+        classes = None
+        if index_classes and len(outer) <= 4000:
+            classes = sorted(
+                {name for tag in [node, *node.find_all(class_=True)]
+                 for name in tag.get("class", [])}
+            )
         rows.append(
             {
+                "label": label if len(label) <= 4000 else None,
+                "classes": classes,
                 "text": node.get_text(" ", strip=True)[:4000],
                 "own": " ".join(node.find_all(string=True, recursive=False))[:4000],
                 "html": node.decode_contents()[:20000],

@@ -120,23 +120,29 @@ RUNTIME = r"""
       };
 
       // org.jsoup：选择交给宿主（bs4），这里只做一层薄壳。
-      const el = data => ({
-        toJSON: () => data.outerHtml, text: () => data.text, ownText: () => data.own.trim(), toString: () => data.outerHtml,
-        attr: k => String(data.attrs[k] ?? ""),
-        html: () => data.html, outerHtml: () => data.outerHtml,
-        select: sel => {
-          const css = String(sel);
-          const rows = JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
-          return collection(rows, () => {
-            data.html = call("remove", toJSON({html: data.html, css}));
-          });
-        },
-        tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
-      });
+      const elementInfo = new WeakMap();
+      const el = data => {
+        const element = {
+          toJSON: () => data.outerHtml, text: () => data.text, ownText: () => data.own.trim(), toString: () => data.outerHtml,
+          attr: k => String(data.attrs[k] ?? ""),
+          html: () => data.html, outerHtml: () => data.outerHtml,
+          select: sel => {
+            const css = String(sel);
+            const rows = JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
+            return collection(rows, () => {
+              data.html = call("remove", toJSON({html: data.html, css}));
+            });
+          },
+          tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
+        };
+        elementInfo.set(element, data);
+        return element;
+      };
       const collection = (rows, remove) => {
         const list = rows.map(el);
         const methods = {
           size: () => list.length,
+          isEmpty: () => list.length === 0,
           get: i => list[i] ?? null,
           first: () => list[0] ?? null, last: () => list.at(-1) ?? null,
           text: () => list.map(x => x.text()).join(" ").replace(/\s+/g, " ").trim(),
@@ -192,8 +198,9 @@ RUNTIME = r"""
         toArray: {value: function () { return this; }},
         get: {value: function (i) { return this[i]; }},
         size: {value: function () { return this.length; }},
+        isEmpty: {value: function () { return this.length === 0; }},
       });
-      let queryPage = null;
+      let queryPage = null, queryRow = null;
       const query = (method, selector, page = queryPage) =>
         call("query", toJSON([method, String(selector), page]));
       const connect = url => {
@@ -209,9 +216,21 @@ RUNTIME = r"""
       };
       const java = {
         toNumChapter,
-        setContent: html => { queryPage = String(html); },
+        setContent: html => {
+          queryPage = String(html);
+          // Reuse the host's parsed row for simple lookups. Long chapter lists
+          // otherwise require several worker round trips per link.
+          queryRow = queryPage.length < 24000 ? elementInfo.get(html) : null;
+        },
         getStringList: (k, page) => asList(query("getStringList", k, page)),
-        getString: (k, page) => query("getString", k, page),
+        getString: (k, page) => {
+          if (queryRow && page === undefined) {
+            if (k === "text" && queryRow.label != null) return queryRow.label;
+            if ((k === "href" || k === "src") && (queryRow.attrs[k] ?? "").length < 500)
+              return (queryRow.attrs[k] ?? "").trim();
+          }
+          return query("getString", k, page);
+        },
         startBrowserAwait: () => call("interactive", ""),
         webView: (html, url, script) => {
           if (html || script) throw Error("Unsupported WebView arguments");
@@ -228,9 +247,37 @@ RUNTIME = r"""
         get: (key, ...args) => args.length ? connect(key) : /^https?:\/\//i.test(key) ? request(key) : get(key),
         ajax: request, ajaxAll: urls => Array.from(urls, connect), connect,
         post: (url, body) => call("post", toJSON([String(url || ""), String(body ?? "")])),
-        getElements: (html, css) => css === undefined
-          ? asList(query("getElements", html).map(el))
-          : collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)})))),
+        getElements: (html, css) => {
+          if (css !== undefined)
+            return collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)}))));
+          // A class existence check on every row need not launch another
+          // worker. Resolve the full list only if the script reads its items.
+          if (queryRow?.classes && /^class\.[a-zA-Z_][\w-]*$/.test(html)) {
+            if (!queryRow.classes.includes(html.slice(6))) return asList([]);
+            const page = queryPage;
+            const rows = [];
+            let loaded = false;
+            const load = () => {
+              if (!loaded) {
+                const list = asList(query("getElements", html, page).map(el));
+                Object.defineProperties(rows, Object.getOwnPropertyDescriptors(list));
+                loaded = true;
+              }
+              return rows;
+            };
+            return new Proxy(rows, {
+              get(_, key) {
+                if (!loaded && key === "isEmpty") return () => false;
+                return load()[key];
+              },
+              ownKeys: () => Reflect.ownKeys(load()),
+              getOwnPropertyDescriptor: (_, k) => Object.getOwnPropertyDescriptor(load(), k),
+              set: (_, k, v) => Reflect.set(load(), k, v),
+              deleteProperty: (_, k) => Reflect.deleteProperty(load(), k),
+            });
+          }
+          return asList(query("getElements", html).map(el));
+        },
         t2s: text => call("t2s", String(text ?? "")),
         s2t: text => call("s2t", String(text ?? "")),
         md5Encode: s => md5(String(s)), md5Encode16: s => md5(String(s)).slice(8, 24),
