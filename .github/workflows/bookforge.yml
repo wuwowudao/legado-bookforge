@@ -72,7 +72,7 @@ jobs:
       - name: 处理书源
         run: .venv/bin/python batch.py
       - name: 保存结果和报告
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bookforge-result
           path: exports/
