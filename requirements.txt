@@ -5,6 +5,6 @@ waitress>=3,<4
 regex>=2024.11.6
 lxml>=5.4,<7
 jsonpath-ng>=1.7,<2
-pyjson5>=1.6,<3
+pyjson5>=2.1.0,<3
 quickjs-ng>=0.15,<0.19
 opencc-python-reimplemented>=0.1.7,<0.2
