@@ -1013,24 +1013,30 @@ $("native").onclick = () => {
   const scope = visible();
   const targets = scope.filter(needsDevice);
   const candidates = scope.filter(r => needsDevice(r) || r.status === "pending");
-  const direct = window.bookforgeRequest || ["localhost", "127.0.0.1"].includes(location.hostname);
+  const native = Boolean(window.bookforgeRequest);
+  const direct = native || ["localhost", "127.0.0.1"].includes(location.hostname);
   const partial = targets.filter((r) => r.status === "pending").length;
   dialog(
     "阅读客户端复检",
     `
   <p>当前范围有 <b>${targets.length}</b> 个书源需要阅读客户端。${partial ? "其中 " + partial + " 个仍可在网页端检验部分入口。" : ""}手机可以执行网页端无法处理的安卓接口或 WebView 规则。请先确认书源可信。</p>
   ${candidates.length > targets.length ? `<label><input type="checkbox" id="includePending" ${targets.length ? "" : "checked disabled"}> 包含待联网书源（${candidates.length - targets.length}）</label>` : ""}
-  ${direct ? `<h3>直接连接阅读</h3>
+  ${direct ? `<h3>${native ? "直接连接阅读" : "Web 直连（需客户端支持跨域）"}</h3>
+  ${native ? "" : "<p>新版阅读限制浏览器跨域访问，建议使用下方的 MCP 工具。</p>"}
   <p>手机须已保存同一版本书源，并开启阅读 Web 服务。先核对，再开始。有效结果自动写回工坊，未匹配项保持原状。校验将更新手机上的校验状态和耗时。</p>
   <button id="connectDevice" class="primary" ${candidates.length ? "" : "disabled"}>直连阅读</button>
-  <p>若不方便直连，也可按下面的步骤使用本地复检页。</p>` : ""}
+  ` : ""}
   <h3>1. 导出待复检书源</h3>
   <p>将文件保存在本机。请在阅读中确认同一版本的书源已保存。批量导入前请备份，避免覆盖已有规则。</p>
   <button class="outline" id="deviceExport"></button>
   <h3>2. 在本机连接阅读</h3>
-  <p>下载并在本地浏览器打开复检页，选择上面的 JSON。手机开启阅读 Web 服务后，在本地复检页填写地址和令牌。复检使用手机上的校验设置。</p>
-  <a class="deviceFile" href="/static/legado-device.html" download="阅读客户端复检.html">下载本地复检页</a>
-  <p>需要支持书源校验接口的 LegadoTeam 版本。令牌只填在下载后的本地复检页。旧版阅读可直接在书源管理中手动校验。</p>
+  ${native ? "<p>可以直接使用上方的同机连接，或在电脑上打开工坊，下载 MCP 工具复检。</p>" : `
+  <p>手机开启阅读「MCP 服务」，长按复制地址。在同一可信局域网的电脑下载工具，在下载目录运行 <code>python3 -I legado-mcp.py</code>（Windows 用 <code>py -3 -I legado-mcp.py</code>）。依次输入待复检文件路径、MCP 地址和当前访问令牌。只在本机终端输入令牌。</p>
+  <a class="deviceFile" href="/static/legado-mcp.py" download="legado-mcp.py">下载 MCP 复检工具（Python 3）</a>
+  <p>复检使用手机的校验设置。回执保存在工具所在目录。</p>`}
+  <details><summary>兼容跨域请求的阅读版本</summary>
+  <p>可下载本地复检页，选择待复检 JSON 并填写 Web 服务地址和令牌。新版阅读可能拒绝网页连接。</p>
+  <a class="deviceFile" href="/static/legado-device.html" download="阅读客户端复检.html">下载本地复检页</a></details>
   <h3>3. 导入复检回执</h3>
   <p>回执仅更新当前筛选和勾选范围内、内容完全匹配的待复核或待联网书源。请只使用自己生成的回执，内容指纹无法验证回执的来源。</p>
   <input id="deviceReceipt" type="file" accept=".json" hidden>
@@ -1097,7 +1103,7 @@ $("native").onclick = () => {
         payload.format !== "bookforge-legado-1" ||
         !Array.isArray(payload.results)
       )
-        throw Error("请选择本地复检页导出的回执。");
+        throw Error("请选择 MCP 工具或本地复检页生成的回执。");
       const verified = new Map();
       for (const item of payload.results) {
         if (

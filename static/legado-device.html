@@ -213,6 +213,8 @@
         } catch {
           throw Error("请填写阅读 Web 服务完整地址");
         }
+        if (u.pathname === "/mcp")
+          throw Error("这里需要阅读 Web 服务地址。使用 MCP 时请下载工坊的 MCP 复检工具。");
         if (
           !/^https?:$/.test(u.protocol) ||
           u.username ||
@@ -322,7 +324,7 @@
         ).join("");
       const describe = (e) =>
         e instanceof TypeError
-          ? "连接失败，请确认本地网络权限、地址及客户端接口。"
+          ? "连接失败，请确认地址及权限。若阅读限制网页跨域访问，请改用工坊的 MCP 工具或安卓端同机直连。"
           : e.message;
       el("match").onclick = async () => {
         if (busy) return;
