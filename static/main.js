@@ -1019,33 +1019,42 @@ $("native").onclick = () => {
     "阅读客户端复检",
     `
   <p>当前范围有 <b>${targets.length}</b> 个书源需要阅读客户端。${partial ? "其中 " + partial + " 个仍可在网页端检验部分入口。" : ""}手机可以执行网页端无法处理的安卓接口或 WebView 规则。请先确认书源可信。</p>
+  ${candidates.length > targets.length ? `<label><input type="checkbox" id="includePending" ${targets.length ? "" : "checked disabled"}> 包含待联网书源（${candidates.length - targets.length}）</label>` : ""}
   ${direct ? `<h3>直接连接阅读</h3>
   <p>手机须已保存同一版本书源，并开启阅读 Web 服务。先核对，再开始。有效结果自动写回工坊，未匹配项保持原状。校验将更新手机上的校验状态和耗时。</p>
-  ${candidates.length > targets.length ? `<label><input type="checkbox" id="includePending" ${targets.length ? "" : "checked disabled"}> 同时检验其余待联网书源（${candidates.length - targets.length}）</label>` : ""}
   <button id="connectDevice" class="primary" ${candidates.length ? "" : "disabled"}>直连阅读</button>
   <p>若不方便直连，也可按下面的步骤使用本地复检页。</p>` : ""}
   <h3>1. 导出待复检书源</h3>
   <p>将文件保存在本机。请在阅读中确认同一版本的书源已保存。批量导入前请备份，避免覆盖已有规则。</p>
-  <button class="outline" id="deviceExport" ${targets.length ? "" : "disabled"}>导出待复检 JSON（${targets.length}）</button>
+  <button class="outline" id="deviceExport"></button>
   <h3>2. 在本机连接阅读</h3>
   <p>下载并在本地浏览器打开复检页，选择上面的 JSON。手机开启阅读 Web 服务后，在本地复检页填写地址和令牌。复检使用手机上的校验设置。</p>
   <a class="deviceFile" href="/static/legado-device.html" download="阅读客户端复检.html">下载本地复检页</a>
   <p>需要支持书源校验接口的 LegadoTeam 版本。令牌只填在下载后的本地复检页。旧版阅读可直接在书源管理中手动校验。</p>
   <h3>3. 导入复检回执</h3>
-  <p>回执只更新列表中内容完全匹配、仍需复检的书源。请只使用自己从本地复检页导出的回执，文件内容指纹用于匹配书源，无法验证回执的来源。</p>
+  <p>回执仅更新当前筛选和勾选范围内、内容完全匹配的待复核或待联网书源。请只使用自己生成的回执，内容指纹无法验证回执的来源。</p>
   <input id="deviceReceipt" type="file" accept=".json" hidden>
   <button class="primary" id="readDevice">选择复检回执</button><p id="deviceError" class="inputError"></p>`,
   );
-  $("deviceExport").onclick = () =>
-    saveJson(
-      targets.map((r) => r.input),
-      "阅读待复检-" + targets.length + ".json",
-    );
+  const includePending = $("includePending");
+  const selection = () => includePending?.checked ? candidates : targets;
+  function updateSelection() {
+    const count = selection().length;
+    $("deviceExport").textContent = "导出待复检 JSON（" + count + "）";
+    $("deviceExport").disabled = $("readDevice").disabled = !count;
+    $("deviceError").textContent = count ? "" : "当前范围没有待复检书源，请调整筛选。";
+  }
+  if (includePending) includePending.onchange = updateSelection;
+  updateSelection();
+  $("deviceExport").onclick = () => {
+    const inputs = selection().map((r) => r.input);
+    saveJson(inputs, "阅读待复检-" + inputs.length + ".json");
+  };
   $("readDevice").onclick = () => $("deviceReceipt").click();
   const workspaceRows = rows;
   const error = $("deviceError");
   if (direct) $("connectDevice").onclick = () => {
-    const selected = $("includePending")?.checked ? candidates : targets;
+    const selected = selection();
     if (!selected.length || rows !== workspaceRows || busy) return;
     const frame = document.createElement("iframe");
     frame.id = "deviceFrame";
@@ -1069,8 +1078,10 @@ $("native").onclick = () => {
   $("deviceReceipt").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    e.target.value = "";
+    const selected = selection();
     try {
-      await applyReceipt(JSON.parse(await file.text()), workspaceRows.filter(needsDevice));
+      await applyReceipt(JSON.parse(await file.text()), selected);
     } catch {
       error.textContent = "回执 JSON 格式错误";
     }
@@ -1110,7 +1121,7 @@ $("native").onclick = () => {
           pairs.push([r, receipt]);
       }
       if (!pairs.length)
-        throw Error("未匹配到待复检书源，请确认当前列表、书源版本和回执时间。");
+        throw Error("未匹配到待复检书源，请核对筛选范围、待联网选项、书源版本和回执时间。");
       if (
         !checking() ||
         busy ||

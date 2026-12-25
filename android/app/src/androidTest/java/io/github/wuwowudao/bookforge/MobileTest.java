@@ -65,6 +65,26 @@ public class MobileTest {
         assertTrue(html.contains("id=\"y\""));
     }
 
+    @Test public void receiptIncludesOnlySelectedPendingSources() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(['one','two'].map(name => ({input:{bookSourceName:name,"
+                + "bookSourceUrl:'https://'+name+'.example.org/'}})), '导入');"
+                + "$('lookup').value='one'; $('native').click()");
+            assertEquals("true", eval(activity, "$('includePending').checked && !$('deviceExport').disabled"
+                + " && $('deviceExport').textContent.includes('（1）')"));
+            eval(activity, "(async () => {"
+                + "const results=await Promise.all(rows.map(async r => ({id:await digestSource(r.input),"
+                + "status:'PASSED',detail:'fixture',checkedAt:1,key:'test'})));"
+                + "const data=JSON.stringify({format:'bookforge-legado-1',results});"
+                + "await $('deviceReceipt').onchange({target:{files:[new Blob([data])]}});"
+                + "})()");
+            waitFor(activity, "rows[0].status==='passed' && !document.querySelector('dialog').open");
+            assertEquals("true", eval(activity, "rows[1].status==='pending' && !rows[1].deviceAt"));
+        }
+    }
+
     @Test public void importAndPreflight() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
