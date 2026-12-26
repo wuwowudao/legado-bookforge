@@ -801,6 +801,7 @@ select:disabled {
 #list > .row {
   flex: none;
 }
+.timeout,
 .pending,
 .unsupported {
   background: #f3f2ec;

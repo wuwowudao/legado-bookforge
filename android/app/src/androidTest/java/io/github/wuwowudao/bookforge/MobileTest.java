@@ -85,6 +85,27 @@ public class MobileTest {
         }
     }
 
+    @Test public void retryTimeoutOnceAndOfferFailedForNativeCheck() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(['slow','broken','recovered'].map(name=>({input:{bookSourceName:name,"
+                + "bookSourceUrl:'https://'+name+'.example.org/'}})), '导入');"
+                + "window.attempts={}; window.bookforgeRequest=async (_,v)=>{"
+                + "const host=new URL(v.source.bookSourceUrl).hostname.split('.')[0];"
+                + "const n=attempts[host]=(attempts[host]||0)+1;"
+                + "if(host==='recovered' && n===2) return {status:'passed',steps:[]};"
+                + "return {status:'failed',timeout:host!=='broken',error:'test',steps:[]}};"
+                + "$('checkStart').click()");
+            waitFor(activity, "!busy && rows[2].status==='passed'");
+            assertEquals("true", eval(activity, "attempts.slow===2 && attempts.broken===1"
+                + " && attempts.recovered===2 && !!rows[2].firstTimeout"));
+            eval(activity, "document.querySelector('[data-filter=timeout]').click(); $('native').click()");
+            assertEquals("true", eval(activity, "$('includeFailed').checked"
+                + " && $('deviceExport').textContent.includes('（1）')"));
+        }
+    }
+
     @Test public void importAndPreflight() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");

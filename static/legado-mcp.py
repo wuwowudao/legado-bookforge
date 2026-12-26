@@ -28,7 +28,7 @@ class Issue(Exception):
     pass
 
 
-def endpoint(url):
+def endpoint(url, *, web=False):
     try:
         u = urlsplit(url)
         ip = IPv4Address(u.hostname)
@@ -39,7 +39,7 @@ def endpoint(url):
         if (
             valid
             and u.scheme == "http"
-            and u.path == "/mcp"
+            and (u.path in ("", "/") if web else u.path == "/mcp")
             and u.port
             and u.port >= 1024
             and not (
@@ -52,6 +52,8 @@ def endpoint(url):
             return str(ip), u.port
     except (ValueError, TypeError):
         pass
+    if web:
+        raise Issue("请使用阅读 NG Web 根地址，限局域网 IPv4 和 1024 以上端口。")
     raise Issue("请使用阅读通知中的局域网 IPv4 地址、1024 以上端口和 /mcp 路径。")
 
 
@@ -165,6 +167,10 @@ class Legado:
         if "url" not in tools.get("get_source", {}) or "urls" not in tools.get(
             "check_source", {}
         ):
+            if "book_source_debug" in tools:
+                raise Issue(
+                    "当前客户端只有调试接口。阅读 NG 请改用 --ng 模式和 Web 服务根地址。"
+                )
             raise Issue(
                 "手机未提供匹配的 get_source 和 check_source 接口。请在安卓工坊中直连，或使用支持校验的阅读版本。"
             )
@@ -472,10 +478,180 @@ def prepare(sources):
     return items
 
 
-def load_targets():
+# NG exposes the source library, but does not implement LegadoTeam's batch RPC.
+# Compare two in-memory reads bracketing a check explicitly run in NG. The user
+# corroborates the batch with NG's final counters. Never consume a lone export.
+NG_LIMIT = 64 * 1024 * 1024
+
+
+def ng_fetch(url):
+    host, port = endpoint(url, web=True)
+    conn = HTTPConnection(host, port, timeout=45)
+    try:
+        conn.request("GET", "/getBookSources")
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise Issue(f"阅读 NG Web 服务返回 HTTP {reply.status}，请核对地址和权限。")
+        raw = reply.read(NG_LIMIT + 1)
+        if len(raw) > NG_LIMIT:
+            raise Issue("阅读 NG 书源列表超过 64 MiB，无法完整核对。")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("isSuccess") is not True:
+            raise Issue("未取得阅读 NG 书源列表，请检查 Web 服务及版本。")
+        return ng_snapshot(data.get("data"))
+    finally:
+        conn.close()
+
+
+def ng_snapshot(rows):
+    if not isinstance(rows, list) or not rows:
+        raise Issue("阅读 NG 返回的书源列表为空或格式错误。")
+    snapshot = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise Issue("书源字段无效。")
+        url = row.get("bookSourceUrl")
+        if not isinstance(url, str) or not url.strip() or url in snapshot:
+            raise Issue("书源地址为空或重复，无法可靠匹配。")
+        groups = row.get("bookSourceGroup") or ""
+        comment = row.get("bookSourceComment") or ""
+        if not isinstance(groups, str) or not isinstance(comment, str):
+            raise Issue("书源分组或备注格式无效。")
+        # NG removes its own invalid groups and error paragraphs, and reorders
+        # group names during validation. Preserve all other rule fields.
+        tags = {v.strip() for v in re.split("[,，]", groups) if v.strip()}
+        issues = {
+            t
+            for t in tags
+            if "失效" in t or "规则为空" in t or t in ("校验超时", "已阻止弹窗")
+        }
+        parts = comment.split("\n\n")
+        errors = [t for t in parts if t.startswith("// Error:")]
+        clean = dict(
+            row,
+            bookSourceGroup=",".join(sorted(tags - issues)),
+            bookSourceComment="\n".join(t for t in parts if t not in errors),
+        )
+        if "已阻止弹窗" in issues:
+            reason = "需交互"
+        elif "校验超时" in issues or any(category(t) == "超时" for t in errors):
+            reason = "超时"
+        elif issues or errors:
+            reason = "未通过"
+        else:
+            reason = ""
+        snapshot[url] = (fingerprint(clean), row.get("respondTime"), reason)
+    return snapshot
+
+
+def ng_result(sources, before, after, counts, seconds):
+    if (
+        len(counts) != 3
+        or any(type(n) is not int or n < 0 for n in counts)
+        or sum(counts) == 0
+        or type(seconds) is not int
+        or not 1 <= seconds <= 3600
+    ):
+        raise Issue("请核对通过、失败、阻止数量及单源超时秒数。")
+    original = ng_snapshot(sources)
+    observed = [0, 0, 0]
+    results, log = [], []
+    now = time.time_ns() // 1000000
+    for item in prepare(sources):
+        url = item["bookSourceUrl"]
+        prev, new = before.get(url), after.get(url)
+        if not prev or not new:
+            status = "手机缺少书源"
+        elif prev[0] != original[url][0] or new[0] != prev[0]:
+            status = "规则不一致"
+        elif (
+            type(prev[1]) is not int
+            or type(new[1]) is not int
+            or new[1] <= 0
+            or new[1] == prev[1]
+        ):
+            status = "未更新"
+        elif new[2] and new[1] >= seconds * 1000:
+            status = new[2]
+            observed[2 if status == "需交互" else 1] += 1
+        elif not new[2] and new[1] < seconds * 1000:
+            status = "通过"
+            observed[0] += 1
+            results.append(
+                dict(
+                    id=item["id"],
+                    status="PASSED",
+                    key="按 NG 设置",
+                    checkedAt=now,
+                    detail="阅读 NG 手动校验通过，已核对前后规则与完成页计数。",
+                )
+            )
+        else:
+            status = "状态与时限不符"
+        log.append({**item["ref"], "状态": status})
+    if tuple(observed) != tuple(counts):
+        raise Issue(
+            "手机完成页和本次匹配结果不一致，未生成回执。请核对选择范围、超时秒数和规则版本。"
+        )
+    return {
+        "format": "bookforge-legado-1",
+        "results": results,
+        "逐项": log,
+        "说明": "仅写回本次通过项。其余按输入文件序号列出，时间为本机核对时间。",
+    }
+
+
+def run_ng(sources):
+    print(
+        "仅支持阅读 NG 的 Web 服务。本机将在校验前后各读取一次手机全库，只在内存核对，不上传或改写手机数据。"
+    )
+    url = input("输入阅读 NG Web 根地址，例如 http://127.0.0.1:1122 > ").strip()
+    endpoint(url, web=True)
+    seconds = input("填写手机实际设置的单源超时秒数，默认 180 > ").strip() or "180"
+    if not seconds.isdecimal() or not 1 <= int(seconds) <= 3600:
+        raise Issue("超时应为 1 至 3600 秒。")
+    before = ng_fetch(url)
+    original = ng_snapshot(sources)
+    indexes = [
+        str(i)
+        for i, (url_key, rec) in enumerate(original.items(), 1)
+        if url_key not in before or before[url_key][0] != rec[0]
+    ]
+    if len(indexes) == len(sources):
+        raise Issue("没有匹配的同版本书源，请核对文件和手机书源。")
+    print(f"匹配 {len(sources) - len(indexes)} 条。")
+    if indexes:
+        print("跳过未匹配的文件序号", "、".join(indexes))
+    print(
+        "现在到 NG 书源管理，选择匹配的书源，运行一次校验。建议并发 2，开启搜索、发现、详情、目录和正文。不要同时编辑、同步书源或换源。"
+    )
+    print("等本批校验全部完成后再继续。取消、部分完成或其它任务的计数不能使用。")
+    values = input(
+        "按 NG 完成页依次填写通过、失败、阻止数，用空格分隔。回车退出 > "
+    ).split()
+    if not values:
+        return
+    if len(values) != 3 or not all(v.isdecimal() for v in values):
+        raise Issue("请输入三个非负整数。")
+    report = ng_result(
+        sources, before, ng_fetch(url), tuple(map(int, values)), int(seconds)
+    )
+    path = (
+        Path(__file__)
+        .resolve()
+        .with_name(
+            "阅读NG复检回执-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json"
+        )
+    )
+    save(path, report)
+    print("已核对通过", len(report["results"]), "条，回执在工具目录", path.name)
+
+
+def load_targets(ng=False):
+    args = sys.argv[2:] if ng else sys.argv[1:]
     filename = (
-        sys.argv[1]
-        if len(sys.argv) > 1
+        args[0]
+        if args
         else input("待复检 JSON 文件路径（可拖入文件） > ").strip().strip('"')
     )
     path = Path(filename).expanduser()
@@ -483,14 +659,18 @@ def load_targets():
         raise Issue("未找到文件。请先在工坊导出待复检 JSON。")
     try:
         with path.open(encoding="utf-8-sig") as f:
-            items = prepare(json.load(f))
+            sources = json.load(f)
+            items = prepare(sources)
     except (OSError, ValueError, RecursionError):
         raise Issue("无法解析文件。请使用工坊导出的待复检 JSON。") from None
     print(f"已载入 {len(items)} 条，回执按文件顺序编号。")
-    return items
+    return sources if ng else items
 
 
 def main():
+    if sys.argv[1:2] == ["--ng"]:
+        print("阅读 NG 本地核对 · 仅在自己的可信局域网中运行")
+        return run_ng(load_targets(ng=True))
     print("阅读 MCP 本地复检  ·  仅在自己的可信局域网中运行")
     selected = load_targets()
     print("请先在手机开启阅读 MCP 服务，保持阅读在前台。")
@@ -548,7 +728,7 @@ if __name__ == "__main__":
         ):
             sys.exit("无法保存回执。请将文件解压到可写入的目录。")
         sys.exit(
-            "连接失败或已中断，请确认处于同一 Wi-Fi、阅读已开启 MCP 服务、地址正确。若已开始，请在手机通知中查看。"
+            "连接失败或已中断，请确认处于同一 Wi-Fi、阅读已开启对应服务、地址正确。若已开始，请在手机通知中查看。"
         )
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         sys.exit("阅读返回的数据不符合预期。未采用异常数据，请检查版本。")

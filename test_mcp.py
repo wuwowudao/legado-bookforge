@@ -170,3 +170,103 @@ class McpTests(TestCase):
         )
         self.assertNotIn("books.example.org", text)
         self.assertEqual(data["format"], "bookforge-legado-1")
+
+
+class NgTests(TestCase):
+    """NG has no check_source. Only a fresh, reconciled native batch is usable."""
+
+    def setUp(self):
+        self.inputs = [
+            dict(source(i), respondTime=180000, searchUrl="/q") for i in range(6)
+        ]
+        self.inputs[0].update(
+            bookSourceGroup="小说,搜索失效", bookSourceComment="// Error: old\n\n备注"
+        )
+        self.after = [dict(s, respondTime=300 + i) for i, s in enumerate(self.inputs)]
+        self.after[0].update(bookSourceGroup="小说", bookSourceComment="备注")
+        self.after[1].update(bookSourceGroup="校验超时", respondTime=360000)
+        self.after[2].update(bookSourceGroup="已阻止弹窗", respondTime=190000)
+        self.after[3].update(bookSourceComment="// Error: private", respondTime=183000)
+        self.after[4].update(bookSourceGroup="发现失效", respondTime=185000)
+        self.after[5] = self.inputs[5].copy()  # not selected in NG
+
+    def result(self, counts=(1, 3, 1)):
+        return mcp.ng_result(
+            self.inputs,
+            mcp.ng_snapshot(self.inputs),
+            mcp.ng_snapshot(self.after),
+            counts,
+            180,
+        )
+
+    def test_fresh_pass_only_no_raw_data(self):
+        self.after.reverse()
+        r = self.result()
+        self.assertEqual(len(r["results"]), 1)
+        self.assertEqual(r["results"][0]["id"], mcp.prepare(self.inputs)[0]["id"])
+        self.assertEqual(
+            [x["状态"] for x in r["逐项"]],
+            ["通过", "超时", "需交互", "未通过", "未通过", "未更新"],
+        )
+        for secret in ("private", "books.example.org", "searchUrl", "备注"):
+            self.assertNotIn(secret, json.dumps(r, ensure_ascii=False))
+
+    def test_counts_or_versions_cannot_be_guessed(self):
+        with self.assertRaises(mcp.Issue):
+            self.result((2, 2, 1))
+        for field, value in [
+            ("searchUrl", "/changed"),
+            ("header", "other"),
+            ("respondTime", 180000),
+            ("respondTime", 0),
+            ("respondTime", True),
+            ("bookSourceComment", "不同备注"),
+            ("bookSourceUrl", "https://different.example.org/"),
+        ]:
+            with self.subTest(field=field), self.assertRaises(mcp.Issue):
+                with mock.patch.dict(self.after[0], {field: value}):
+                    self.result()
+        with self.assertRaises(mcp.Issue):
+            mcp.ng_snapshot(self.inputs + self.inputs)
+        with self.assertRaises(mcp.Issue):
+            self.result((0, 0, 0))
+
+    def test_identical_name_and_changed_source_before_check(self):
+        self.inputs[1]["bookSourceName"] = self.after[1]["bookSourceName"] = (
+            self.inputs[0]["bookSourceName"]
+        )
+        self.assertEqual(len(self.result()["results"]), 1)
+        before = mcp.ng_snapshot([dict(s, searchUrl="/other") for s in self.inputs])
+        with self.assertRaises(mcp.Issue):
+            mcp.ng_result(
+                self.inputs, before, mcp.ng_snapshot(self.after), (1, 3, 1), 180
+            )
+
+    def test_web_access_is_local_get_only_no_redirect(self):
+        url = "http://127.0.0.1:1122"
+        data = json.dumps({"isSuccess": True, "data": self.inputs}).encode()
+        with mock.patch.dict(
+            mcp.ng_fetch.__globals__, {"HTTPConnection": mock.Mock()}
+        ) as glob:
+            conn = glob["HTTPConnection"].return_value
+            conn.getresponse.side_effect = [
+                response(data),
+                response(code=302),
+                response(b'{"isSuccess":false}'),
+            ]
+            for bad in (
+                "https://127.0.0.1:1122",
+                "http://example.org:1122",
+                "http://127.0.0.1:80",
+                url + "/mcp",
+                url + "/?x=1",
+                "http://user@127.0.0.1:1122",
+            ):
+                with self.assertRaises(mcp.Issue):
+                    mcp.ng_fetch(bad)
+            glob["HTTPConnection"].assert_not_called()
+            self.assertEqual(mcp.ng_fetch(url + "/"), mcp.ng_snapshot(self.inputs))
+            conn.request.assert_called_once_with("GET", "/getBookSources")
+            for _ in range(2):
+                with self.assertRaises(mcp.Issue):
+                    mcp.ng_fetch(url)
