@@ -9,6 +9,7 @@ from opencc import OpenCC
 
 from fetch import literal_page, literal_book_data
 from mobile_engine import dispatch
+from native_check import direct as native_direct
 from requests_legacy import loose_object
 from rule_codec import transform
 from rule_context import Session, calculate, current
@@ -50,6 +51,10 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     assert made["status"] == "made", made
     source = made["source"]
     assert source["bookSourceGroup"]
+    no_search = {**source, "searchUrl": ""}
+    result = json.loads(native_direct(json.dumps(no_search), ""))
+    assert result["status"] == "passed" and len(result["steps"]) == 4, result
+    assert "book" not in result and "key" not in result
     opts = {"search": False}
     assert run("check", source=source, options=opts)["status"] == "passed"
     direct = run("check", source=source, options={**opts, "independent": True})

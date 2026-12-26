@@ -2,14 +2,12 @@ package io.github.wuwowudao.bookforge;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 
-import android.view.Gravity;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
@@ -20,10 +18,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.webkit.JavaScriptReplyProxy;
@@ -55,17 +50,13 @@ public final class MainActivity extends Activity {
     private String exportText;
     private boolean exportHelper;
     WebView web;
+    NativeCheck nativeCheck;
+    private static final String OPENING = "openingWebView";
+    private boolean awaitingPage;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            new AlertDialog.Builder(this).setTitle("请更新系统 WebView")
-                    .setMessage("书源工坊需要较新的 Android System WebView 或 Chrome。更新后请重新启动。")
-                    .setPositiveButton("关闭", (dialog, which) -> finish())
-                    .setOnCancelListener(dialog -> finish()).show();
-            return;
-        }
         ScriptSandbox.init(this);
         WebEngine.init(this);
         FrameLayout container = new FrameLayout(this);
@@ -79,12 +70,37 @@ public final class MainActivity extends Activity {
             });
         }
         setContentView(container);
-        openPage(container);
+        if (getIntent().getBooleanExtra("nativeCheck", false) ||
+                getPreferences(MODE_PRIVATE).getBoolean(OPENING, false)) {
+            showReload(container);
+        } else {
+            openPage(container);
+        }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    private void pageReady() {
+        if (!awaitingPage) return;
+        awaitingPage = false;
+        getPreferences(MODE_PRIVATE).edit().remove(OPENING).apply();
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "ApplySharedPref"})
     private void openPage(FrameLayout container) {
-        web = new WebView(this);
+        // A native crash during provider startup kills the whole app, before
+        // onRenderProcessGone can run. Persist only a bit, never the document.
+        awaitingPage = true;
+        getPreferences(MODE_PRIVATE).edit().putBoolean(OPENING, true).commit();
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                showReload(container);
+                return;
+            }
+            web = new WebView(this);
+        } catch (RuntimeException | LinkageError e) {
+            showReload(container);
+            return;
+        }
+        ScriptSandbox.nativeOnly = WebEngine.nativeOnly = false;
         container.addView(web);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -130,31 +146,24 @@ public final class MainActivity extends Activity {
         });
         WebViewCompat.addWebMessageListener(web, "Bookforge", Collections.singleton(ORIGIN),
                 (view, msg, origin, main, reply) -> {
-                    if (view == web && main && ORIGIN.equals(origin.toString())) handle(view, msg.getData(), reply);
+                    if (view == web && main && ORIGIN.equals(origin.toString())) {
+                        pageReady();
+                        handle(view, msg.getData(), reply);
+                    }
                 });
         web.loadUrl(ORIGIN + "/");
     }
 
     private void showReload(FrameLayout container) {
-        // Use native controls so the user can retry even if WebView keeps crashing.
-        LinearLayout recovery = new LinearLayout(this);
-        recovery.setGravity(Gravity.CENTER);
-        recovery.setOrientation(LinearLayout.VERTICAL);
-        TextView message = new TextView(this);
-        message.setGravity(Gravity.CENTER);
-        message.setTextColor(0xff223344);
-        message.setText("页面进程已退出，未保存的检验进度可能丢失。\n如果反复出现，请更新 Android System WebView。");
-        recovery.addView(message);
-        Button reload = new Button(this);
-        reload.setTag("reloadPage");
-        reload.setText("重新加载");
-        reload.setOnClickListener(v -> {
-            if (web != null || isFinishing() || isDestroyed()) return;
-            container.removeView(recovery);
+        if (nativeCheck != null) return;
+        ScriptSandbox.nativeOnly = WebEngine.nativeOnly = true;
+        nativeCheck = new NativeCheck(this, workers, () -> {
+            if (isFinishing() || isDestroyed() || web != null) return;
+            nativeCheck = null;
+            container.removeAllViews();
             openPage(container);
         });
-        recovery.addView(reload);
-        container.addView(recovery);
+        container.addView(nativeCheck);
     }
 
     private WebResourceResponse resource(Uri uri) {
@@ -237,7 +246,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void save(JSONObject msg, boolean helper) throws JSONException {
+    void save(JSONObject msg, boolean helper) throws JSONException {
         if (exportText != null) return;
         String name = helper ? "阅读客户端复检.html" : msg.getString("name");
         if (!helper && !name.toLowerCase(Locale.ROOT).endsWith(".json")) return;
@@ -261,6 +270,10 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         boolean ok = result == RESULT_OK && data != null;
+        if (request == NativeCheck.IMPORT && nativeCheck != null) {
+            if (ok && data.getData() != null) nativeCheck.read(data.getData());
+            return;
+        }
         if (request == PICK && picker != null) {
             ArrayList<Uri> uris = new ArrayList<>();
             if (ok) {
@@ -314,6 +327,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (picker != null) picker.onReceiveValue(null);
+        if (nativeCheck != null) nativeCheck.stop();
+        if (web != null) pageReady();
         workers.shutdownNow();
         if (web != null) {
             ((FrameLayout) web.getParent()).removeView(web);

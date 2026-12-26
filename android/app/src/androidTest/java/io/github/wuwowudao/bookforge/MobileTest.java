@@ -47,6 +47,38 @@ public class MobileTest {
         fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
     }
 
+    @Test public void nativeCheckCanContinueWithoutStartingWebView() throws Exception {
+        android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.content.Intent intent = new android.content.Intent(ctx, MainActivity.class)
+                .putExtra("nativeCheck", true).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        String single = "{\"bookSourceName\":\"示例\",\"bookSourceUrl\":\"https://books.example.org/\"}";
+        java.util.List<NativeCheck.Row> entries = NativeCheck.parse("\ufeff{\"sources\":[null," + single + "," + single + "]}");
+        assertEquals(2, entries.size());
+        assertEquals(2, entries.get(0).index);
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(intent)) {
+            activity.onActivity(a -> {
+                assertNull(a.web);
+                assertNotNull(a.nativeCheck);
+                a.nativeCheck.loaded(entries);
+                assertFalse(a.nativeCheck.findViewWithTag("nativeExport").isEnabled());
+                assertTrue(a.nativeCheck.findViewWithTag("nativeRun").performClick());
+            });
+            for (int i = 0; i < 100; i++) {
+                ArrayBlockingQueue<Boolean> complete = new ArrayBlockingQueue<>(1);
+                activity.onActivity(a -> complete.offer(a.nativeCheck.findViewWithTag("nativeRetry").isEnabled()));
+                if (complete.take()) break;
+                Thread.sleep(100);
+            }
+            activity.onActivity(a -> {
+                assertNull(a.web);
+                assertFalse(a.nativeCheck.findViewWithTag("nativeExport").isEnabled());
+                assertTrue(a.nativeCheck.findViewWithTag("nativeRetry").isEnabled());
+                android.widget.TextView stats = a.nativeCheck.findViewWithTag("nativeSummary");
+                assertTrue(stats.getText().toString().startsWith("2 / 2"));
+            });
+        }
+    }
+
     @Test public void fallbackEvaluatesPackagedRuleWorker() throws Exception {
         android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String worker = MainActivity.runtime(ctx).getModule("js_worker").get("RUNTIME").toString();

@@ -11,16 +11,18 @@ import java.util.concurrent.TimeUnit;
 /** Rule snippets never run in the UI WebView or receive Android/Python callbacks. */
 public final class ScriptSandbox {
     private static volatile Context context;
+    static volatile boolean nativeOnly;
     private static volatile Boolean systemReady;
     private static RuleChannel fallback;
     private static JavaScriptSandbox engine;
 
     static void init(Context app) {
         context = app.getApplicationContext();
+        nativeOnly = false;
     }
 
     public static synchronized String evaluate(String program) throws Exception {
-        if (systemReady == null) {
+        if (!nativeOnly && systemReady == null) {
             try {
                 // A provider may advertise support and crash on the very first evaluation.
                 systemReady = JavaScriptSandbox.isSupported() && "ready".equals(evaluateSystem("'ready'"));
@@ -31,7 +33,7 @@ public final class ScriptSandbox {
             }
         }
         // Never replay user code on another engine after a script error or timeout.
-        if (systemReady) return evaluateSystem(program);
+        if (!nativeOnly && Boolean.TRUE.equals(systemReady)) return evaluateSystem(program);
         if (fallback == null) fallback = new RuleChannel();
         try {
             return fallback.evaluate(context, program);
@@ -43,6 +45,7 @@ public final class ScriptSandbox {
     }
 
     static String provider() {
+        if (nativeOnly) return "QuickJS";
         if (systemReady == null) return "pending";
         return systemReady ? "WebView" : "QuickJS";
     }

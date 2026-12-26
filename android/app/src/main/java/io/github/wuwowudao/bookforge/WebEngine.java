@@ -21,9 +21,11 @@ import java.util.concurrent.TimeoutException;
 /** 一次性 WebView。加载、脚本回调和释放都在主线程完成。 */
 public final class WebEngine {
     private static volatile Context context;
+    static volatile boolean nativeOnly;
 
     static void init(Context app) {
         context = app.getApplicationContext();
+        nativeOnly = false;
     }
 
     public static String fetch(String url, int waitMs, String script) throws Exception {
@@ -35,6 +37,7 @@ public final class WebEngine {
     }
 
     static String render(String url, int waitMs, String script, String html, int timeoutMs) throws Exception {
+        if (nativeOnly) throw new IllegalStateException("WebView unavailable in native mode");
         if (context == null || Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("请在初始化后通过工作线程渲染");
         }

@@ -40,6 +40,8 @@ def _render_web_view(url, script, wait_ms, html=None):
             return str(engine.renderResponse(url, int(wait_ms), script or "", html))
         return str(engine.fetch(url, int(wait_ms), script or ""))
     except Exception as exc:
+        if "WebView unavailable in native mode" in str(exc):
+            raise WebViewUnavailable("此步骤需要系统 WebView 渲染，原生直检未执行") from None
         if "WebView render timed out" in str(exc):
             raise FetchTimeout("WebView 渲染超时") from None
         raise Problem(f"WebView 渲染失败：{exc}") from None
