@@ -49,20 +49,6 @@ jobs:
           script: |
             adb shell getconf PAGE_SIZE
             cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest
-      - name: 在 Android 15 的 16 KiB 页模拟器中复查同一安装包
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis_ps16k
-          avd-name: bookforge16k
-          # The x86_64 16 KiB emulator exhausted RAM during WebView startup at the default size.
-          ram-size: 6144M
-          profile: pixel_6
-          disable-animations: true
-          script: |
-            adb shell getconf PAGE_SIZE | grep -w 16384
-            cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest --rerun
       - name: 核对测试包签名和包名
         shell: bash
         run: |
@@ -85,6 +71,23 @@ jobs:
             android/app/build/outputs/apk/preview/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
+      - name: 在 Android 16 的 16 KiB 页模拟器中复查同一安装包
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis_ps16k
+          avd-name: bookforge16k
+          # The x86_64 16 KiB emulator exhausted RAM during WebView startup at the default size.
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 6144
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb shell getconf PAGE_SIZE | grep -w 16384
+            adb shell head -n 3 /proc/meminfo
+            cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest --rerun
+      - name: 确认第二次安装使用同一文件
+        run: cd android && sha256sum -c preview-before.sha256
       - name: 保存已测试版本的未签名 APK
         uses: actions/upload-artifact@v4
         with:

@@ -26,7 +26,7 @@
 
 ## XPath 兼容性
 
-安卓包使用 html5lib 和 elementpath 处理 HTML 和 XPath 1.0，避免加载只能在 4 KiB 页设备上运行的 XML 原生库。桌面端继续使用 lxml。对于缺失标签或表格结构不完整的网页，HTML5 解析可能补全节点，导致绝对路径有所不同。遇到差异时可优先检查选择器中的 `tbody` 或尝试相对路径。CI 在 Android 15 的普通和 16 KiB 系统镜像上运行同一组测试。
+安卓包使用 html5lib 和 elementpath 处理 HTML 和 XPath 1.0，避免加载只能在 4 KiB 页设备上运行的 XML 原生库。桌面端继续使用 lxml。对于缺失标签或表格结构不完整的网页，HTML5 解析可能补全节点，导致绝对路径有所不同。遇到差异时可优先检查选择器中的 `tbody` 或尝试相对路径。CI 在 Android 15 普通镜像和 Android 16 的 16 KiB 镜像上运行同一组测试。
 
 ## 数据与权限
 
