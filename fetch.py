@@ -1,5 +1,6 @@
 """Small, bounded public HTML reader. Every redirect is checked separately."""
 
+import base64
 import ipaddress
 import json
 import os
@@ -7,8 +8,9 @@ import re
 import socket
 import sys
 import time
-from dataclasses import dataclass
-from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
+import zlib
+from dataclasses import dataclass, replace
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
 import urllib3
 from bs4 import BeautifulSoup
@@ -26,37 +28,28 @@ class WebViewUnavailable(Problem):
     pass
 
 
-_WEB_CACHE = {}
-_WEB_CACHE_MAX = 8
-
-
-def _render_web_view(url, script, wait_ms):
+def _render_web_view(url, script, wait_ms, html=None):
     if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
         raise WebViewUnavailable("WebView 规则需要在安卓端检验")
+    resolve(urlsplit(clean(url)).hostname)
     from java import jclass
 
     try:
-        return str(
-            jclass("io.github.wuwowudao.bookforge.WebEngine").fetch(
-                url, int(wait_ms), script or ""
-            )
-        )
+        engine = jclass("io.github.wuwowudao.bookforge.WebEngine")
+        if html is not None:
+            return str(engine.renderResponse(url, int(wait_ms), script or "", html))
+        return str(engine.fetch(url, int(wait_ms), script or ""))
     except Exception as exc:
+        if "WebView render timed out" in str(exc):
+            raise FetchTimeout("WebView 渲染超时") from None
         raise Problem(f"WebView 渲染失败：{exc}") from None
 
 
 def web_view(url, script="", wait_ms=600):
     """安卓端用系统 WebView 渲染后再取 DOM 或脚本结果。"""
-    key = (url, script or "", int(wait_ms))
-    if key in _WEB_CACHE:
-        value = _WEB_CACHE.pop(key)
-        _WEB_CACHE[key] = value
-        return value
-    value = _render_web_view(*key)
-    if len(_WEB_CACHE) >= _WEB_CACHE_MAX:
-        _WEB_CACHE.pop(next(iter(_WEB_CACHE)))
-    _WEB_CACHE[key] = value
-    return value
+    # Reader.cache already deduplicates requests in one attempt. A retry or
+    # another source must render a fresh page, including after a blank response.
+    return _render_web_view(url, script or "", int(wait_ms))
 
 
 def clean(url):
@@ -92,15 +85,13 @@ PROXY_POOLS = (
 )
 
 
-def resolve(host):
+def _public_addresses(host):
     try:
         ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
     except OSError:
         raise Problem("域名解析失败，请核对网址") from None
     addresses = [ipaddress.ip_address(ip) for ip in ips]
-    if not addresses or any(
-        not ip.is_global or ip.is_multicast for ip in addresses
-    ):
+    if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
         for pool, label in PROXY_POOLS:
             if addresses and all(ip in pool for ip in addresses):
                 raise Problem(
@@ -108,10 +99,27 @@ def resolve(host):
                     "请关闭代理的 fake-ip 或为该域名设置直连后重试"
                 )
         raise Problem("禁止访问本机、内网和保留地址")
-    return ips[0]
+    return tuple(dict.fromkeys(ips))
+
+
+def resolve(host):
+    return _public_addresses(host)[0]
 
 
 def decode(data, ctype):
+    # Some servers omit Content-Encoding or return a second gzip layer. Never
+    # turn compressed bytes into a garbled, apparently empty HTML document.
+    if data.startswith(b"\x1f\x8b"):
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            data = inflater.decompress(data, 3_000_001)
+        except zlib.error:
+            raise Problem("网站返回的 gzip 内容损坏") from None
+        if len(data) > 3_000_000:
+            raise Problem("解压后页面超过 3 MB")
+        if not inflater.eof or inflater.unused_data:
+            raise Problem("网站返回的 gzip 内容不完整或包含多段数据")
+
     match = re.search(
         r'charset\s*=\s*["\x27]?([\w-]+)',
         ctype + " " + data[:2048].decode("ascii", "ignore"),
@@ -136,6 +144,8 @@ class Request:
     body: bytes | None = None
     headers: tuple = ()
     web_view: bool = False
+    web_js: str = ""
+    wait_ms: int = 600
 
     @property
     def method(self):
@@ -148,7 +158,7 @@ def download(request, end, addresses):
     proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
     if p.hostname not in addresses:
         try:
-            addresses[p.hostname] = resolve(p.hostname)
+            addresses[p.hostname] = _public_addresses(p.hostname)
         except Problem as exc:
             # Cloud proxy has its own DNS and private-network isolation.
             if not (
@@ -159,10 +169,43 @@ def download(request, end, addresses):
             ):
                 raise
             addresses[p.hostname] = None
-    ip = addresses[p.hostname]
+    resolved = addresses[p.hostname]
+    # Keep the DNS result pinned for this source. On dual-stack mobile
+    # networks one family may have no working route. Only retry a GET which
+    # couldn't establish a connection, never a read timeout or HTTP response.
+    candidates = resolved if isinstance(resolved, tuple) else (resolved,)
+    ip = candidates[0]
+    alternate = None
+    if not proxy and request.method == "GET":
+        alternate = next(
+            (addr for addr in candidates[1:] if (":" in addr) != (":" in ip)), None
+        )
+    try:
+        return _download_at(request, end, p, proxy, ip)
+    except urllib3.exceptions.ConnectTimeoutError:
+        if alternate is None or time.monotonic() >= end:
+            raise FetchTimeout("网站连接超时或无法建立连接") from None
+        try:
+            response = _download_at(request, end, p, proxy, alternate)
+        except urllib3.exceptions.ConnectTimeoutError:
+            raise FetchTimeout("两种网络地址均无法建立连接") from None
+        addresses[p.hostname] = (alternate, ip)
+        return response
+
+
+def _download_at(request, end, p, proxy, ip):
+    url = request.url
+    tls = {}
+    if p.scheme == "https" and (
+        hasattr(sys, "getandroidapilevel") or sys.platform == "android"
+    ):
+        # Chaquopy may load the system trust store instead of SSL_CERT_FILE.
+        # mobile_engine supplies the packaged CA bundle, never the source.
+        if bundle := os.getenv("SSL_CERT_FILE"):
+            tls["ca_certs"] = bundle
     if proxy:
         # Managed forward proxies enforce network policy and resolve the target.
-        pool = urllib3.ProxyManager(proxy)
+        pool = urllib3.ProxyManager(proxy, **tls)
         target = url
     else:
         args = (
@@ -171,7 +214,7 @@ def download(request, end, addresses):
             else {}
         )
         pool = (
-            urllib3.HTTPSConnectionPool(ip, p.port or 443, **args)
+            urllib3.HTTPSConnectionPool(ip, p.port or 443, **args, **tls)
             if args
             else urllib3.HTTPConnectionPool(ip, p.port or 80)
         )
@@ -182,9 +225,9 @@ def download(request, end, addresses):
             target,
             body=request.body,
             headers={
+                "User-Agent": "BookSourceWorkshop/1.0",
                 **dict(request.headers),
                 "Host": p.netloc,
-                "User-Agent": "BookSourceWorkshop/1.0",
                 "Accept-Encoding": "identity",
             },
             preload_content=False,
@@ -214,6 +257,12 @@ def download(request, end, addresses):
                 and "html" not in ctype.lower()
                 and "text/plain" not in ctype.lower()
                 and "json" not in ctype.lower()
+                and ctype.split(";")[0].strip().lower()
+                not in (
+                    "application/javascript",
+                    "text/javascript",
+                    "application/x-javascript",
+                )
             ):
                 raise Problem("响应不是 HTML 或 JSON")
             data = bytearray()
@@ -226,12 +275,60 @@ def download(request, end, addresses):
             return url, decode(bytes(data), ctype)
         finally:
             r.close()
+    except urllib3.exceptions.ConnectTimeoutError:
+        raise
+    except urllib3.exceptions.SSLError:
+        raise Problem("HTTPS 握手或证书校验失败") from None
     except urllib3.exceptions.TimeoutError:
         raise FetchTimeout("网站请求超时，请稍后重试") from None
     except urllib3.exceptions.HTTPError:
         raise Problem("网络连接失败，请检查站点和 HTTPS 证书") from None
     finally:
         pool.clear() if proxy else pool.close()
+
+
+# Some pages contain one inert Base64 HTML literal. Match the entire wrapper,
+# never evaluate page JavaScript, and never feed decoded text to a WebView.
+_HTML_LITERAL = re.compile(
+    r"""\s*(?:window\[['"]user_ip['"]\]\s*=\s*(?:''|"");\s*)?"""
+    r"""(?:var\s+)?html_b\s*=\s*(['"])([A-Za-z0-9+/]+={0,2})\1;\s*"""
+    r"""var\s+decodedHtml\s*=\s*decodeURIComponent\(escape\(atob\(html_b\)\)\);\s*"""
+    r"""document\.write(?:ln)?\(decodedHtml\);?\s*"""
+)
+
+
+def literal_page(doc):
+    scripts = doc.find_all("script", limit=2)
+    if len(scripts) != 1 or scripts[0].attrs or doc.get_text(strip=True):
+        return None
+    match = _HTML_LITERAL.fullmatch(scripts[0].string or "")
+    if not match or len(match[2]) > 3_000_000:
+        return None
+    try:
+        page = base64.b64decode(match[2], validate=True).decode("utf-8-sig")
+    except (UnicodeError, ValueError):
+        return None
+    return page if page.lstrip().startswith("<") else None
+
+
+_BOOK_DATA = re.compile(
+    r"""\s*dstr\s*=\s*(['"])([A-Za-z0-9+/]+={0,2})\1;\s*"""
+    r"""window\[['"]book_data['"]\]\s*=\s*JSON\.parse\(decodeURIComponent\(window\.atob\(dstr\)\)\);?\s*"""
+)
+
+
+def literal_book_data(text):
+    if len(text) > 3_000_000 or not (match := _BOOK_DATA.fullmatch(text)):
+        return None
+    try:
+        encoded = base64.b64decode(match[2], validate=True).decode("ascii")
+        decoded = unquote(encoded, errors="strict")
+        parsed = json.loads(decoded)
+        if isinstance(parsed, dict) and isinstance(parsed.get("chapter_list"), list):
+            return parsed
+    except (ValueError, RecursionError):
+        pass
+    return None
 
 
 class Reader:
@@ -244,9 +341,7 @@ class Reader:
 
     def __call__(self, url):
         request = url if isinstance(url, Request) else Request(url)
-        start = request = Request(
-            clean(request.url), request.body, request.headers, request.web_view
-        )
+        start = request = replace(request, url=clean(request.url))
         if request.web_view:
             return self._rendered(start, request)
         for _ in range(5):
@@ -265,6 +360,11 @@ class Reader:
             if time.monotonic() > self.end:
                 raise FetchTimeout("已达到单站时间上限")
             if html is not None:
+                if self.structured and "window.atob(dstr)" in html:
+                    data = literal_book_data(html)
+                    if data is not None:
+                        self.cache[start] = self.cache[request] = (url, data)
+                        return url, data
                 if self.structured and html.lstrip("\ufeff \r\n\t").startswith(
                     ("{", "[")
                 ):
@@ -276,6 +376,9 @@ class Reader:
                         pass
                 doc = BeautifulSoup(html, "html.parser")
                 if self.structured:
+                    if "atob(html_b)" in html and (literal := literal_page(doc)):
+                        html = literal
+                        doc = BeautifulSoup(html, "html.parser")
                     doc.__dict__["_source_text"] = html
                 if re.search(
                     "captcha|安全验证|人机验证|Just a moment",
@@ -288,20 +391,35 @@ class Reader:
         raise Problem("重定向次数过多")
 
     def _rendered(self, start, request):
-        if request.body is not None:
-            raise Problem("WebView 不支持 POST 请求")
         if request in self.cache:
             return self.cache[request]
+        if request.body is not None:
+            # Like Legado, send the form exactly once and render the response
+            # using its final URL as the base. Never share rendered POSTs.
+            plain_request = replace(request, web_view=False, web_js="", wait_ms=600)
+            dest, page = self(plain_request)
+            if not isinstance(page, BeautifulSoup):
+                raise WebViewUnavailable("WebView 搜索未返回 HTML")
+            raw = page.__dict__.get("_source_text") or str(page)
+            html = _render_web_view(dest, request.web_js, request.wait_ms, raw)
+            return self._rendered_document(start, dest, html)
         self.count += 1
         if time.monotonic() > self.end:
             raise FetchTimeout("已达到单站时间上限")
         if self.count > 24:
             raise Problem("已达到单站请求上限")
-        html = web_view(request.url)
+        html = web_view(request.url, request.web_js, request.wait_ms)
+        return self._rendered_document(start, request.url, html)
+
+    def _rendered_document(self, start, url, html):
         if time.monotonic() > self.end:
             raise FetchTimeout("已达到单站时间上限")
+        if len(html) > 3_000_000:
+            raise Problem("WebView 页面超过大小限制")
+        if html.strip() in ("", "null", "undefined"):
+            raise WebViewUnavailable("页面未完成渲染，请在阅读中复核")
         doc = BeautifulSoup(html, "html.parser")
         if self.structured:
             doc.__dict__["_source_text"] = html
-        self.cache[start] = self.cache[request] = (request.url, doc)
-        return request.url, doc
+        self.cache[start] = (url, doc)
+        return url, doc

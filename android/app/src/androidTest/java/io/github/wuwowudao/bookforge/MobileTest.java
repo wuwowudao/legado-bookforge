@@ -9,6 +9,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.InputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.concurrent.FutureTask;
 import java.util.Scanner;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +47,66 @@ public class MobileTest {
         fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
     }
 
+    @Test public void isolatedRuleServiceKeepsJobsSeparate() throws Exception {
+        android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        RuleChannel channel = new RuleChannel();
+        try {
+            assertEquals("中文", channel.evaluate(context, "globalThis.secret=123; '中文'"));
+            assertEquals("undefined,undefined,undefined,undefined", channel.evaluate(context,
+                    "[typeof secret,typeof java,typeof fetch,typeof Bookforge].join(',')"));
+            assertEquals("1200000", channel.evaluate(context, "'x'.repeat(1200000).length.toString()"));
+            try {
+                channel.evaluate(context, "throw new Error('private')");
+                fail("A script exception must not produce a successful result");
+            } catch (java.io.IOException expected) {
+                assertFalse(String.valueOf(expected.getMessage()).contains("private"));
+            }
+            assertEquals("recovered", channel.evaluate(context, "'recovered'"));
+        } finally {
+            channel.close(context);
+        }
+    }
+
+    @Test public void rendererExitOffersOneFreshPage() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            String ready = "typeof catalog === 'object' && catalog.size === 2394";
+            waitFor(activity, ready);
+            activity.onActivity(a -> {
+                android.webkit.WebView old = a.web;
+                android.webkit.WebViewClient client = old.getWebViewClient();
+                assertTrue(client.onRenderProcessGone(old, null));
+                assertNull(a.web);
+                assertNull(old.getParent());
+                assertTrue(a.getWindow().getDecorView().findViewWithTag("reloadPage").performClick());
+                assertNotSame(old, a.web);
+                assertNotNull(a.web);
+                assertNull(a.getWindow().getDecorView().findViewWithTag("reloadPage"));
+                // A late callback from the old page must not remove the replacement.
+                assertTrue(client.onRenderProcessGone(old, null));
+                assertNotNull(a.web);
+            });
+            waitFor(activity, ready);
+        }
+    }
+
+    @Test public void rendererExitEndsOnlyTheCurrentFetch() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        WebEngine.init(inst.getTargetContext());
+        WebEngine.Render job = new WebEngine.Render();
+        inst.runOnMainSync(() -> {
+            job.start("https://books.example.org/", 15000, "", "<p>old</p>");
+            assertNotNull(job.view);
+            assertTrue(job.onRenderProcessGone(job.view, null));
+            job.onPageFinished(job.view, "https://books.example.org/");
+            job.release();
+        });
+        assertTrue(job.done.await(1, TimeUnit.SECONDS));
+        assertTrue(job.failure instanceof IllegalStateException);
+        assertNull(job.view);
+        assertEquals("new", WebEngine.renderResponse("https://books.example.org/", 0,
+                "document.body.innerText", "<body>new</body>"));
+    }
+
     @Test public void webViewRendering() throws Exception {
         Instrumentation inst = InstrumentationRegistry.getInstrumentation();
         WebEngine.init(inst.getTargetContext());
@@ -48,6 +114,13 @@ public class MobileTest {
                 "data:text/html,<div id='x'>你好</div>", 200,
                 "document.getElementById('x').textContent");
         assertEquals("你好", text);
+    }
+
+    @Test public void renderSubmittedSearch() throws Exception {
+        WebEngine.init(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        String href = WebEngine.renderResponse("https://books.example.org/query/", 30,
+                "document.querySelector('a').href", "<a href='book'>第一本</a>");
+        assertEquals("https://books.example.org/query/book", href);
     }
 
     @Test public void webViewOuterHtml() throws Exception {
@@ -58,6 +131,158 @@ public class MobileTest {
         assertTrue(html.contains("id=\"y\""));
     }
 
+    @Test public void receiptIncludesOnlySelectedPendingSources() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(['one','two'].map(name => ({input:{bookSourceName:name,"
+                + "bookSourceUrl:'https://'+name+'.example.org/'}})), '导入');"
+                + "$('lookup').value='one'; $('native').click()");
+            assertEquals("true", eval(activity, "$('includePending').checked && !$('deviceExport').disabled"
+                + " && $('deviceExport').textContent.includes('（1）')"));
+            eval(activity, "(async () => {"
+                + "const results=await Promise.all(rows.map(async r => ({id:await digestSource(r.input),"
+                + "status:'PASSED',detail:'fixture',checkedAt:1,key:'test'})));"
+                + "const data=JSON.stringify({format:'bookforge-legado-1',results});"
+                + "await $('deviceReceipt').onchange({target:{files:[new Blob([data])]}});"
+                + "})()");
+            waitFor(activity, "rows[0].status==='passed' && !document.querySelector('dialog').open");
+            assertEquals("true", eval(activity, "rows[1].status==='pending' && !rows[1].deviceAt"));
+        }
+    }
+
+    @Test public void directCheckReplacesPriorResultsWithoutPreflightOrDevice() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(Array.from({length:10},(_,i)=>({input:{bookSourceName:'test'+i,"
+                + "bookSourceUrl:'https://test'+i+'.example.org/'}})), '导入');"
+                + "rows.forEach(r=>r.status='unsupported'); rows[0].deviceAt=1; rows[0].status='passed';render();"
+                + "window.directCalls=[];window.bookforgeRequest=async (ep,v)=>{"
+                + "directCalls.push(ep==='check' && v.options.independent && !v.repair);"
+                + "return {status:'failed',error:'test',steps:[],direct:true,completedSteps:0}};"
+                + "$('directCheck').click()");
+            waitFor(activity, "!busy && directCalls.length===10");
+            assertEquals("true", eval(activity, "directCalls.every(Boolean)"
+                + " && rows.every(r=>r.direct && !r.deviceAt && r.status==='failed')"));
+        }
+    }
+
+    @Test public void retryOnlyIssuesAndExportPrivateDiagnostics() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(['ok','bad','partial'].map(name=>({input:{bookSourceName:'privateName',"
+                + "bookSourceUrl:'https://'+name+'.example.org/',bookSourceComment:'privateComment'}})), '导入');"
+                + "['passed','failed','unsupported'].forEach((s,i)=>rows[i].status=s);"
+                + "window.requests=[];const native=window.bookforgeRequest;"
+                + "window.bookforgeRequest=async (ep,v)=>{if(ep==='environment')return native(ep);"
+                + "requests.push(ep==='check' && v.options.independent && !v.repair);"
+                + "return {status:'failed',error:'HTTP 403 privateError',steps:[{mode:'搜索',stage:'搜索',"
+                + "status:'failed',rule:'privateRule',error:'HTTP 403 privateError'}],direct:true,completedSteps:0}};"
+                + "window.bookforgeSave=(name,text)=>{window.reportData=text};render();$('retryIssues').click()");
+            waitFor(activity, "!busy && requests.length===2");
+            assertEquals("true", eval(activity, "requests.every(Boolean) && rows[0].status==='passed' && !rows[0].direct"));
+            eval(activity, "$('diagnostic').click()");
+            waitFor(activity, "!!window.reportData");
+            assertEquals("true", eval(activity, "(()=>{const report=JSON.parse(reportData);"
+                + "return report.导出环境.安卓API>0 && !!report.导出环境.工坊 && report.直检结果.length===2"
+                + " && report.直检结果[0].位置===2 && report.直检结果[1].书源指纹.length===64"
+                + " && report.直检结果[0].步骤[0].原因==='HTTP 403'"
+                + " && !/private|example[.]org/i.test(reportData)})()"));
+            eval(activity, "document.querySelector('[data-index=\"1\"]').click(); $('recheck').click()");
+            waitFor(activity, "!busy && requests.length===3");
+            assertEquals("true", eval(activity, "requests.every(Boolean)"));
+        }
+    }
+
+    @Test public void retryTimeoutOnceAndOfferFailedForNativeCheck() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(['slow','broken','recovered'].map(name=>({input:{bookSourceName:name,"
+                + "bookSourceUrl:'https://'+name+'.example.org/'}})), '导入');"
+                + "window.attempts={}; window.bookforgeRequest=async (_,v)=>{"
+                + "const host=new URL(v.source.bookSourceUrl).hostname.split('.')[0];"
+                + "const n=attempts[host]=(attempts[host]||0)+1;"
+                + "if(host==='recovered' && n===2) return {status:'passed',steps:[]};"
+                + "return {status:'failed',timeout:host!=='broken',error:'test',steps:[]}};"
+                + "$('checkStart').click()");
+            waitFor(activity, "!busy && rows[2].status==='passed'");
+            assertEquals("true", eval(activity, "attempts.slow===2 && attempts.broken===1"
+                + " && attempts.recovered===2 && !!rows[2].firstTimeout"));
+            eval(activity, "document.querySelector('[data-filter=timeout]').click(); $('native').click()");
+            assertEquals("true", eval(activity, "$('includeFailed').checked"
+                + " && $('deviceExport').textContent.includes('（1）')"));
+        }
+    }
+
+    @Test public void webViewTimeoutAllowsNextRender() throws Exception {
+        WebEngine.init(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        try {
+            WebEngine.render("data:text/html,first", 2000, "", null, 30);
+            fail("Expected timeout");
+        } catch (java.util.concurrent.TimeoutException expected) {
+            assertTrue(expected.getMessage().contains("timed out"));
+        }
+        assertEquals("second", WebEngine.fetch("data:text/html,second", 10, "document.body.innerText"));
+        assertEquals("", WebEngine.fetch("data:text/html,empty", 10, "null"));
+    }
+
+    @Test public void ngBridgeLimitsAreInUtf8Bytes() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof window.bookforgeRequest === 'function'");
+            // Invalid input should reach the Python validator below the cap. No HTTP requests.
+            eval(activity, "window.checkLimit = n => bookforgeRequest('ng-local',"
+                    + "{port:0,seconds:180,sources:['书'.repeat(n*1024*1024)]})"
+                    + ".then(r=>r.error,e=>e.message);"
+                    + "checkLimit(3).then(v=>window.smallReply=v)");
+            waitFor(activity, "window.smallReply?.includes('端口')");
+            eval(activity, "checkLimit(4).then(v=>window.largeReply=v)");
+            waitFor(activity, "window.largeReply==='HTTP 413'");
+        }
+    }
+
+    @Test public void samePhoneNgNeedsTwoSnapshotsAndFinalCounts() throws Exception {
+        String src = "{\"bookSourceName\":\"demo\",\"bookSourceUrl\":\"https://books.example.org/\",\"searchUrl\":\"/q\"";
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
+             ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            server.setSoTimeout(60000);
+            FutureTask<Integer> fixture = new FutureTask<>(() -> {
+                for (int ms : new int[]{0, 1200}) {
+                    try (Socket client = server.accept()) {
+                        client.setSoTimeout(5000);
+                        BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), "UTF-8"));
+                        assertEquals("GET /getBookSources HTTP/1.1", in.readLine());
+                        String line;
+                        while ((line = in.readLine()) != null && !line.isEmpty()) { }
+                        String json = "{\"isSuccess\":true,\"data\":[" + src + ",\"respondTime\":" + ms + "}]}";
+                        byte[] data = json.getBytes("UTF-8");
+                        String headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                + data.length + "\r\nConnection: close\r\n\r\n";
+                        client.getOutputStream().write(headers.getBytes("US-ASCII"));
+                        client.getOutputStream().write(data);
+                    }
+                }
+                return 2;
+            });
+            new Thread(fixture).start();
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();append([{input:" + src + "}}],'demo');"
+                    + "$('native').click();$('connectNg').click();$('ngPort').value='" + server.getLocalPort()
+                    + "';$('ngAction').click()");
+            waitFor(activity, "!$('ngCounts').hidden && !$('ngAction').disabled");
+            assertEquals("true", eval(activity, "$('ngPassed').value=2;$('ngFailed').value=0;"
+                    + "$('ngBlocked').value=0;$('ngAction').click();"
+                    + "$('deviceError').textContent.includes('之和') && rows[0].status==='pending'"));
+            assertEquals("true", eval(activity, "$('ngPassed').value=1;"
+                    + "$('ngPassed').dispatchEvent(new Event('input'));!$('deviceError').textContent"));
+            eval(activity, "$('ngAction').click()");
+            waitFor(activity, "rows[0].status==='passed' && !!rows[0].deviceAt && !document.querySelector('dialog').open");
+            assertEquals(Integer.valueOf(2), fixture.get(5, TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void importAndPreflight() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
@@ -65,10 +290,16 @@ public class MobileTest {
             eval(activity, "$('verify').click();$('paste').click();"
                 + "$('jsonText').value=JSON.stringify([{bookSourceName:'春', bookSourceUrl:'https://books.example.org/',"
                 + "exploreUrl:'书目::https://books.example.org/',ruleExplore:{bookList:'.books a',name:'text',bookUrl:'href'},"
-                + "ruleToc:{chapterList:'.chapters a',chapterName:'text',chapterUrl:'href'},"
-                + "ruleContent:{content:'#content@text'}}]);$('parse').click();"
+                + "jsLib:'function title(){return 1}',loginUrl:'/private',"
+                + "ruleToc:{chapterList:'.chapters a',chapterName:'text',chapterUrl:'href',nextTocUrl:'a@href'},"
+                + "ruleContent:{content:'#content@text',nextContentUrl:'.next@href'}}]);$('parse').click();"
                 + "$('onlyDiscovery').click();$('preflight').click()");
             waitFor(activity, "!busy && rows.length===1 && rows[0].preflight && rows[0].status==='pending'");
+            assertEquals("true", eval(activity, "(() => {const s=requestFor(rows[0],false,[]).source;"
+                + "return !!s.jsLib && !s.loginUrl && s.ruleToc.nextTocUrl==='a@href'"
+                + " && s.ruleContent.nextContentUrl==='.next@href'})()"));
+            eval(activity, "$('native').click(); $('connectDevice').click()");
+            waitFor(activity, "$('deviceFrame')?.contentDocument?.getElementById('host')?.value === 'http://127.0.0.1:1122'");
             waitFor(activity, "document.documentElement.scrollWidth <= innerWidth+1");
         }
     }

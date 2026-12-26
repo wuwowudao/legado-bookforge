@@ -1,16 +1,26 @@
 """One variable scope per entry point. No executable host objects reach QuickJS."""
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import secrets
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import quote, quote_plus, urlsplit
+
+from bs4.formatter import HTMLFormatter
+from bs4.dammit import EntitySubstitution
 
 from fetch import FetchTimeout, Problem, Reader
+
+
+class ScriptFetchError(Problem):
+    pass
 
 
 class Unsupported(Problem):
@@ -27,6 +37,13 @@ class Session:
     features: set = field(default_factory=set)
     js_count: int = 0
     js_lib: str = ""
+    independent: bool = False
+    oversized_library: bool = False
+    local_helper: str = ""
+    source_headers: dict = field(default_factory=dict)
+    selectors: tuple = ()
+    reader: object = None
+    mode: str = ""
 
     def __post_init__(self):
         self.env.update(
@@ -47,29 +64,223 @@ def feature(name):
         ctx.features.add(name)
 
 
-def check_script(script):
-    if not script.strip() or len(script) > 24000:
-        raise Unsupported("脚本为空或过长")
-    if re.search(
-        r"\b(?:Packages|JavaImporter|importClass|importPackage|android|javax?|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:eval|(?-i:Function)|require|import)\s*\(|^\s*throw\b",
+# Legado rules often use eval for a single literal argument list. Replace only
+# these bounded idioms before validation and execution, never run the captured JS.
+_INLINE = re.compile(
+    r"\beval\(\s*((?:result|src)\.match\(/(?:\\.|[^/\\\n]){1,320}/[gimsu]*\)\[[01]\]"
+    r"|match\[[01]\]|html)\s*\)"
+)
+
+
+_IMPORT = re.compile(
+    r"\bvar\s+javaImport\s*=\s*new\s+JavaImporter\(\);\s*"
+    r"javaImport\.importPackage\(\s*(Packages\.[\w.]+(?:\s*,\s*Packages\.[\w.]+){0,7})\s*\);"
+)
+_PACKAGES = {
+    "Packages.java.lang",
+    "Packages.java.util",
+    "Packages.android.util",
+    "Packages.javax.crypto",
+    "Packages.javax.crypto.spec",
+}
+_VALUE_ADAPTERS = {
+    "java.lang.String": "JString",
+    "java.util.Base64": "Base64",
+    "java.util.ArrayList": "ArrayList",
+    "java.util.HashMap": "HashMap",
+    "javax.crypto.spec.IvParameterSpec": "IvParameterSpec",
+    "javax.crypto.spec.SecretKeySpec": "SecretKeySpec",
+    "javax.crypto.Cipher": "Cipher",
+}
+
+
+def adapt_script(script):
+    # A few category lists omit the parentheses around destructured arguments.
+    script = re.sub(
+        r"(\.map\(\s*)(\[\s*[a-zA-Z_$][\w$]*\s*,\s*[a-zA-Z_$][\w$]*\s*\])(\s*=>)",
+        r"\1(\2)\3",
         script,
+    )
+    helper_ref = (
+        r"\beval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)"
+    )
+    if "bookSourceComment" in script:
+        scope = current.get()
+        if scope and scope.local_helper and re.search(helper_ref, script):
+            feature("书源内置函数")
+            if len(re.findall(helper_ref, script)) != 1:
+                raise Unsupported("书源内置函数重复引用")
+            script = re.sub(
+                helper_ref, lambda _: "\n" + scope.local_helper + "\n", script
+            )
+    if "new JavaImporter" in script:
+        script = re.sub(r"\bjavaImporter\b", "javaImport", script)
+    if "Packages." in script:
+
+        def limited_import(m):
+            packages = {s.strip() for s in m[1].split(",")}
+            return "var javaImport=__bfLegacy;" if packages <= _PACKAGES else m[0]
+
+        script = _IMPORT.sub(limited_import, script)
+        for name, alias in _VALUE_ADAPTERS.items():
+            script = script.replace("Packages." + name, "__bfLegacy." + alias)
+        script = script.replace(
+            "Packages.java.util.UUID.randomUUID()", "java.randomUUID()"
+        )
+        script = script.replace(
+            "Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex(", "java.md5Encode("
+        )
+    # Optional, externally loaded hooks which fall back to the local result:
+    # leave the fallback intact without downloading or evaluating the hook.
+    if "global.okhttp" in script and "global.wesrc" in script:
+        optional = re.fullmatch(
+            r"\s*try\s*\{[\s\S]*?eval\(\[new global\.okhttp\.JString\(android\.util\.Base64"
+            r"\.decode\(global\.wesrc, 0\)\)\]\.join\(''\)\);(?:\s*[di]1\(\);)+\s*"
+            r"\}\s*catch\s*\(e\)\s*\{\s*\}\s*(.*)",
+            script,
+            re.S,
+        )
+        if optional and re.sub(r"\s+", "", optional[1]) in (
+            "result;",
+            "functionrun(){try{returnr1(result);}catch(e){}returnresult;}run();",
+        ):
+            feature("保留本地选择器，未加载可选外部脚本")
+            return "result"
+    if "eval" not in script:
+        return script
+    script = script.replace('eval("(" + b[1] + ")")', "__bfLiteral(b[1])")
+    script = script.replace("eval(getHeaders(source))", "__bfLiteral(source.header)")
+    script = script.replace(
+        "eval(result.match(/__NUXT__[^<]*/)[0])",
+        "(globalThis.__NUXT__=__bfLiteral(result.match(/__NUXT__[^<]*/)[0]))",
+    )
+    if "originalOrder" in script:
+        script = script.replace(
+            "eval(src.match(/originalOrder = (.*?);/)[1])",
+            "__bfOrder(src, result.length)",
+        )
+        if "src.match(/var originalOrder =" in script and "java.getElements(" in script:
+            script = script.replace(
+                "eval(String(a))", "var originalOrder=__bfOrder(src)"
+            )
+    names = [
+        name for name in ("d", "x") if re.search(rf"\bfunction\s+{name}\s*\(", script)
+    ]
+    if "d" in names and re.search(r"\bdecryptFunc\s*=\s*d\b", script):
+        names.append("decryptFunc")
+    if names:
+        bindings = "{" + ",".join(names) + "}"
+        script = _INLINE.sub(
+            lambda m: "__bfData(" + m[1] + "," + bindings + ")", script
+        )
+    # Only literal word-valued declarations, without assignments to host objects.
+    if r'match(/var\s\w+\s*=\s*"\w+";/g)' in script:
+        script = script.replace("eval(s)", "__bfFields(s)")
+    return script
+
+
+def check_script(script, *, library=False):
+    if not script.strip() or len(script) > (300000 if library else 48000):
+        raise Unsupported("脚本为空或过长")
+    script = adapt_script(script)
+    if len(script) > (300000 if library else 48000):
+        raise Unsupported("脚本展开后过长")
+    if "source.loginUrl" in script and "eval" in script:
+        raise Unsupported("入口依赖登录或设备注册，工坊不会自动注册或提交账户")
+    if re.search(r"\beval\s*\(", script):
+        raise Unsupported("需要动态执行代码（eval），请在阅读客户端复核")
+    # Allow only explicitly mapped value adapters. No Java class loader is exposed.
+    scan = re.sub(r"\bPackages\.java\.util\.ArrayList\s*\(", "ArrayList(", script)
+    scan = re.sub(r"\btypeof\s+Packages\b", "typeof PackagesShim", scan)
+    if re.search(
+        r"\b(?:Packages|JavaImporter|importClass|importPackage|javax|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:(?-i:Function)|require|import)\s*\(|^\s*throw\b",
+        scan,
         re.IGNORECASE,
     ):
         raise Unsupported("需客户端脚本环境、登录或外部脚本")
     allowed = {
         "java": {
-            "log", "toast", "longToast", "get", "put", "encodeURI", "encodeURIComponent",
-            "getString", "ajax", "get", "post", "connect", "t2s", "s2t",
-            "md5Encode", "md5Encode16", "base64Encode", "base64Decode", "strToBase64",
+            "log",
+            "toast",
+            "longToast",
+            "get",
+            "put",
+            "encodeURI",
+            "encodeURIComponent",
+            "getString",
+            "HMacBase64",
+            "ajax",
+            "ajaxAll",
+            "webView",
+            "startBrowserAwait",
+            "hexDecodeToString",
+            "post",
+            "connect",
+            "t2s",
+            "s2t",
+            "md5Encode",
+            "md5Encode16",
+            "base64Encode",
+            "base64Decode",
+            "strToBase64",
+            "androidId",
+            "showBrowser",
+            "searchBook",
+            "openUrl",
+            "open",
+            "refreshExplore",
+            "aesBase64DecodeToString",
+            "createSymmetricCrypto",
+            "strToBytes",
+            "hexDecodeToByteArray",
+            "base64DecodeToByteArray",
+            "HMacHex",
+            "desEncodeToBase64String",
+            "desBase64DecodeToString",
             "getElements",
-            "base64DecodeToString", "base64DecodeBase64", "timeFormat", "timeFormatUTC",
+            "getElement",
+            "getStringList",
+            "setContent",
+            "toNumChapter",
+            "base64DecodeToString",
+            "base64DecodeBase64",
+            "timeFormat",
+            "timeFormatUTC",
             "randomUUID",
+            "startBrowser",
+            "getCookie",
+            "digestHex",
         },
         "cache": {"get", "put"},
-        "cookie": {"getCookie", "setCookie", "removeCookie", "setCookieWithExpires", "getHeader"},
-        "source": {"getKey", "key", "getVariable", "setVariable", "bookSourceUrl"},
+        "cookie": {
+            "getCookie",
+            "setCookie",
+            "removeCookie",
+            "setCookieWithExpires",
+            "getHeader",
+        },
+        "source": {
+            "get",
+            "put",
+            "putVariable",
+            "header",
+            "bookSourceName",
+            "bookSourceType",
+            "getKey",
+            "key",
+            "getLoginHeader",
+            "getVariable",
+            "setVariable",
+            "bookSourceUrl",
+        },
     }
-    for kind, fn in re.findall(r"\b(java|cache|cookie|source)\s*\.\s*(\w+)", script):
+    # A lookup by (url, name) only sees the empty per-run cookie jar.
+    scan = re.sub(
+        r"""\bcookie\.getKey\(\s*(['"])[^'"]{1,300}\1\s*,\s*(['"])[\w.-]+\2\s*\)""",
+        "cookie.getCookie()",
+        scan,
+    )
+    for kind, fn in re.findall(r"\b(java|cache|cookie|source)\s*\.\s*(\w+)", scan):
         if fn not in allowed[kind]:
             raise Unsupported(f"需客户端接口 {kind}.{fn}")
     feature("JavaScript")
@@ -111,16 +322,75 @@ def _script_select(html, css):
 
     try:
         soup = BeautifulSoup(html, "html.parser")
-        nodes = soup.select(css)[:40]
+        nodes = soup.select(css, limit=40)
     except Exception:
         raise Unsupported("脚本里的选择器无法执行") from None
+    entries = element_data(nodes)
+    scope = current.get()
+    if scope and len(nodes) > 1 and scope.selectors:
+        # A repeated scan of each result row would otherwise replay the entire
+        # isolated worker once per field. Cache only small, literal CSS lookups.
+        budget = 450000
+        for row, node in zip(entries, nodes):
+            for selector in scope.selectors:
+                if selector == css:
+                    continue
+                try:
+                    subset = element_data(node.select(selector, limit=40))
+                except (SyntaxError, ValueError, NotImplementedError):
+                    continue
+                budget -= len(json.dumps(subset, ensure_ascii=False))
+                if budget < 0:
+                    return entries
+                row.setdefault("lookups", {})[selector] = subset
+    return entries
+
+
+class _RuleHTML(HTMLFormatter):
+    def attributes(self, tag):
+        return tag.attrs.items() if tag.attrs else ()
+
+
+# Jsoup preserves attribute order, including data attributes used in row rules.
+rule_html = _RuleHTML(entity_substitution=EntitySubstitution.substitute_xml)
+
+
+def element_data(nodes, *, index_classes=False, index_links=False):
     rows = []
+    size = 0
     for node in nodes:
+        outer = node.decode(formatter=rule_html)
+        size += len(outer)
+        if size > 2_000_000:
+            raise Unsupported("脚本提取的元素过大")
+        label = node.get_text("", strip=True)
+        classes = None
+        if index_classes and len(outer) <= 4000:
+            classes = sorted(
+                {
+                    name
+                    for tag in [node, *node.find_all(class_=True)]
+                    for name in tag.get("class", [])
+                }
+            )
+        links = None
+        if index_links and len(outer) <= 4000:
+            links = element_data(node.find_all("a", limit=40))
         rows.append(
             {
+                "links": links,
+                "parentAttrs": {
+                    str(k): (v if isinstance(v, str) else " ".join(v))[:500]
+                    for k, v in (node.parent.attrs or {}).items()
+                }
+                if node.parent is not None
+                else {},
+                "label": label if len(label) <= 4000 else None,
+                "classes": classes,
                 "text": node.get_text(" ", strip=True)[:4000],
+                "own": " ".join(node.find_all(string=True, recursive=False))[:4000],
                 "html": node.decode_contents()[:20000],
-                "outerHtml": str(node)[:24000],
+                "outerHtml": outer[:24000],
                 "attrs": {
                     str(k): (v if isinstance(v, str) else " ".join(v))[:500]
                     for k, v in (node.attrs or {}).items()
@@ -144,44 +414,255 @@ def _convert(kind, text):
     return CONVERTERS[kind].convert(text[:200000])
 
 
-def _script_fetch(url, body, ctx):
+def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
     from fetch import Request, clean
 
-    target = clean(url)
-    reader = Reader(timeout=20)
+    if body is None and re.search(r",\s*\{", url):
+        from requests_legacy import make_request
+
+        # Treat constructed options as data only. Nested scripts are not allowed.
+        if re.search(r"\{\{|@js:|<js>|@get:", url, re.IGNORECASE):
+            raise Unsupported("脚本请求不能嵌套动态规则")
+        request = make_request(url, ctx.mode)
+        if isinstance(request, Request) and request.web_view:
+            raise Unsupported("脚本请求不能嵌套 WebView")
+        target = request.url if isinstance(request, Request) else request
+    else:
+        target = clean(url)
+        request = target
+        if body is not None:
+            from requests_legacy import headers
+
+            if (
+                urlsplit(target).hostname != urlsplit(ctx.base).hostname
+                or len(body.encode("utf-8")) > 16384
+                or re.search(
+                    r"(?i)(?:^|/)(?:delete|login|logout|register|upload|admin|submit|update|pay|order)(?:[./]|$)",
+                    urlsplit(target).path,
+                )
+            ):
+                raise Unsupported("脚本表单只支持同站公开查询")
+            fields = headers(extra, ctx.base)
+            fields.setdefault(
+                "Content-Type",
+                "application/json"
+                if body.lstrip().startswith(("{", "["))
+                else "application/x-www-form-urlencoded",
+            )
+            request = Request(target, body.encode("utf-8"), tuple(fields.items()))
+    # The same allowlist and same-site boundary apply to in-rule requests.
+    if urlsplit(target).hostname == urlsplit(ctx.base).hostname and (
+        ctx.source_headers or extra
+    ):
+        from requests_legacy import headers
+
+        prepared = request if isinstance(request, Request) else Request(request)
+        supplied = headers(extra, ctx.base) if isinstance(extra, dict) else {}
+        merged = ctx.source_headers | dict(prepared.headers) | supplied
+        if merged:
+            request = replace(prepared, headers=tuple(merged.items()))
+    reader = ctx.reader or Reader(timeout=20)
     try:
-        if body is None:
-            dest, doc = reader(target)
-        else:
-            dest, doc = reader(Request(target, body.encode("utf-8")))
-    except FetchTimeout:
+        dest, doc = reader(request)
+    except (FetchTimeout, Unsupported):
         raise
     except Problem as exc:
-        raise Unsupported(f"脚本请求失败：{exc}") from None
-    if isinstance(doc, str):
-        text = doc
-    elif isinstance(doc, dict):
-        text = json.dumps(doc, ensure_ascii=False)
-    elif doc is None:
-        text = ""
-    else:
-        text = str(doc)
+        raise ScriptFetchError(f"脚本请求失败：{exc}") from None
+    from expressions import raw_text
+
+    if (
+        isinstance(doc, dict)
+        and doc.get("status") in (0, "0")
+        and not doc.get("data")
+        and doc.get("message") == "不支持该客户端访问"
+    ):
+        raise Unsupported("站点要求使用指定客户端，请在阅读内复核")
+    text = raw_text(doc)
     if len(text) > 2_000_000:
         raise Unsupported("脚本请求的内容过大")
     feature("脚本请求")
+    if metadata:
+        return {"body": text, "url": dest, "redirected": dest != target}
     return text
 
 
-def _host_value(ctx, request):
+# Tokenize a Nuxt data closure as data. Only bounded data initializers
+# and a final literal object are accepted. No JS expression is executed.
+_NUXT = re.compile(
+    r"\(function\(([a-zA-Z\d_$,]{1,18000})\)\s*\{\s*(.{0,8000}?)return\s+(\{.*\})\s*;?\s*\}"
+    r"\((.*)\)\)\s*;?",
+    re.S,
+)
+_ATOM = re.compile(
+    r'"(?:[^"\\]|\\.)*"|Array\(\d{1,4}\)|void 0|[A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?'
+)
+
+
+def _nuxt(text):
+    match = _NUXT.fullmatch(text)
+    if not match:
+        raise ValueError
+    names = match[1].split(",")
+    if len(names) > 3000 or len(set(names)) != len(names):
+        raise ValueError
+    slots = 0
+
+    def scalar(m):
+        nonlocal slots
+        if m[0].startswith("Array("):
+            count = int(m[0][6:-1])
+            slots += count
+            if slots > 4000:
+                raise ValueError
+            return json.dumps([None] * count)
+        return "null" if m[0] == "void 0" else m[0]
+
+    values = json.loads("[" + _ATOM.sub(scalar, match[4]) + "]")
+    if len(names) != len(values):
+        raise ValueError
+    params = dict(zip(names, values))
+    cursor = 0
+    while cursor < len(match[2]):
+        assignment = re.compile(r"([\w$]+)(?:\[(\d{1,4})\]|\.(\w{1,80}))=").match(
+            match[2], cursor
+        )
+        if not assignment:
+            raise ValueError
+        atom = _ATOM.match(match[2], assignment.end())
+        if not atom or match[2][atom.end() : atom.end() + 1] != ";":
+            raise ValueError
+        cursor = atom.end() + 1
+        target = params.get(assignment[1])
+        value = params[atom[0]] if atom[0] in params else json.loads(scalar(atom))
+        if isinstance(value, (dict, list)):
+            raise ValueError
+        if (
+            isinstance(target, list)
+            and assignment[2]
+            and int(assignment[2]) < len(target)
+        ):
+            target[int(assignment[2])] = value
+        elif (
+            isinstance(target, dict)
+            and assignment[3]
+            and assignment[3] not in ("__proto__", "prototype", "constructor")
+        ):
+            target[assignment[3]] = value
+        else:
+            raise ValueError
+    params = {k: json.dumps(v, ensure_ascii=False) for k, v in params.items()}
+    obj = match[3]
+    total = 0
+
+    def resolve(m):
+        nonlocal total
+        name = m[0]
+        if name.startswith('"') or name[0] in "-0123456789":
+            token = name
+        elif obj[m.end() : m.end() + 1] == ":":
+            token = json.dumps(name)
+        elif name in ("true", "false", "null"):
+            token = name
+        elif name == "void 0":
+            token = "null"
+        else:
+            token = params.get(name)
+            if token is None:
+                raise ValueError
+        total += len(token)
+        if total > 2_000_000:
+            raise ValueError
+        return token
+
+    return json.loads(_ATOM.sub(resolve, obj))
+
+
+def _host_value(ctx, request, root):
     kind = request.get("kind")
     payload = request.get("payload")
+    if kind == "literal":
+        from requests_legacy import decode_rules
+
+        try:
+            if isinstance(payload, str) and len(payload) <= 1000000:
+                literal = (
+                    re.sub(r"^\s*__NUXT__\s*=\s*", "", payload).strip().rstrip(";")
+                )
+                if literal.startswith("(function("):
+                    return _nuxt(literal)
+                if literal.startswith(("{", "[")):
+                    return decode_rules(literal, 32)
+        except (ValueError, RecursionError):
+            pass
+        raise Unsupported("页面未提供可直接解析的 JSON 数据")
+    if kind == "codec":
+        from rule_codec import transform
+
+        feature("数据转换")
+        return transform(payload)
+    if kind == "invalidData":
+        raise Unsupported("网页数据与规则声明的格式不符，未执行网页代码")
+    if kind == "encode":
+        text, charset = json.loads(payload)
+        if not isinstance(charset, str) or charset.lower() not in (
+            "utf-8",
+            "utf8",
+            "gbk",
+            "gb2312",
+            "gb18030",
+            "big5",
+        ):
+            raise Unsupported("不支持此字符编码")
+        return quote_plus(str(text), safe="*", encoding=charset).replace("~", "%7E")
+    if kind == "digest":
+        text, algorithm = json.loads(payload)
+        name = str(algorithm).lower().replace("-", "")
+        if name not in ("sha1", "sha224", "sha256", "sha384", "sha512", "md5"):
+            raise Unsupported("不支持此摘要格式")
+        return hashlib.new(name, str(text).encode("utf-8")).hexdigest()
+    if kind == "interactive":
+        raise Unsupported("当前页面需要在阅读客户端手动验证")
+    if kind == "webView":
+        from expressions import raw_text
+        from fetch import Request, clean
+
+        url = clean(str(payload))
+        if not ctx.reader or urlsplit(url)[:2] != urlsplit(ctx.base)[:2]:
+            raise Unsupported("脚本 WebView 仅限同站公开页面")
+        _, doc = ctx.reader(Request(url, web_view=True))
+        return raw_text(doc)
+    if kind == "query":
+        from expressions import script_query
+
+        try:
+            return script_query(root, payload)
+        except (TypeError, ValueError, RecursionError) as exc:
+            if isinstance(exc, Problem):
+                raise
+            raise Unsupported("脚本查询格式错误") from None
     if kind in ("ajax", "connect"):
-        return _script_fetch(str(payload or ""), None, ctx)
+        url, extra = json.loads(payload)
+        return _script_fetch(
+            str(url or ""), None, ctx, metadata=kind == "connect", extra=extra
+        )
     if kind == "post":
-        url, body = json.loads(payload or '["",""]')
-        return _script_fetch(str(url), str(body), ctx)
+        url, body, metadata, extra = json.loads(payload)
+        return _script_fetch(
+            str(url), str(body), ctx, metadata=bool(metadata), extra=extra
+        )
     if kind in ("t2s", "s2t"):
         return _convert(kind, str(payload or ""))
+    if kind == "remove":
+        from bs4 import BeautifulSoup
+
+        try:
+            data = json.loads(payload)
+            soup = BeautifulSoup(data["html"], "html.parser")
+            for tag in soup.select(data["css"], limit=500):
+                tag.decompose()
+            return soup.decode_contents()
+        except (ValueError, KeyError, TypeError, NotImplementedError, SyntaxError):
+            raise Unsupported("无法移除脚本指定的元素") from None
     if kind == "select":
         data = json.loads(payload or "{}")
         return json.dumps(
@@ -191,19 +672,61 @@ def _host_value(ctx, request):
     raise Unsupported("脚本请求了不支持的宿主调用")
 
 
-def calculate(script, result=""):
+def calculate(script, result="", *, root=None, rows=None):
+    script = adapt_script(script)
     check_script(script)
     ctx = current.get()
     if not ctx or ctx.static:
         raise Unsupported("动态规则需在联网检验时求值")
+    if ctx.oversized_library:
+        raise Unsupported("本步需要超长脚本库，未截断或执行")
+    # These identity expressions do not require a working device sandbox.
+    if not ctx.js_lib:
+        code = script.strip().removesuffix(";").rstrip()
+        if code == "result":
+            return result
+        if code == "baseUrl":
+            return ctx.env["baseUrl"]
+        if code in (
+            "cookie.removeCookie(source.getKey())",
+            "cookie.removeCookie(source.key)",
+        ):
+            return ""
     ctx.js_count += 1
     if ctx.js_count > 150:
         raise Unsupported("单入口脚本次数超过上限")
     if ctx.js_lib:
-        check_script(ctx.js_lib)
+        check_script(ctx.js_lib, library=True)
         feature("脚本库")
-    body = (ctx.js_lib + "\n;\n" + script) if ctx.js_lib else script
-    host = {}
+    body = (adapt_script(ctx.js_lib) + "\n;\n" + script) if ctx.js_lib else script
+    # The worker replays the same snippet on a host call. Time and randomness
+    # must stay stable across these passes or the next request never matches.
+    host = {"clock": time.time_ns() // 1_000_000, "seed": secrets.randbits(32)}
+    if root is not None and re.search(
+        r"\bresult\.(?:attr|ownText|text|select|html)\(", script
+    ):
+        from bs4 import Tag
+
+        if isinstance(root, Tag) and root.name != "[document]":
+            host["row"] = element_data([root])[0]
+    if rows and re.search(r"\.(?:text|ownText|attr|html|select)\(", script):
+        from bs4 import Tag
+
+        if all(isinstance(row, Tag) for row in rows):
+            host["rows"] = element_data(rows, index_links=".select(" in script)
+    env = ctx.env
+    if root is not None and "src" in script:
+        from bs4 import Tag
+
+        if isinstance(root, Tag) and root.name != "[document]":
+            env = dict(env, src=root.decode(formatter=rule_html))
+    ctx.selectors = tuple(
+        dict.fromkeys(
+            re.findall(
+                r"""\.select\(\s*['"]([A-Za-z0-9_.\[\]=*# >-]{1,65})['"]\s*\)""", script
+            )
+        )
+    )[:8]
     net_calls = 0
     deadline = time.monotonic() + HOST_TIMEOUT
     for _ in range(MAX_HOST_CALLS + 1):
@@ -211,12 +734,16 @@ def calculate(script, result=""):
             "script": body,
             "input": result,
             "base": ctx.base,
-            "env": ctx.env,
+            "env": env,
             "vars": ctx.variables,
             "host": host,
         }
         try:
             reply = _run_worker(job)
+        except Unsupported:
+            raise
+        except subprocess.TimeoutExpired:
+            raise Unsupported("隔离脚本执行超时") from None
         except (subprocess.SubprocessError, OSError, ValueError, RecursionError):
             raise Unsupported("隔离脚本执行失败、超时或依赖未实现的接口") from None
         if isinstance(reply, dict) and "host" in reply:
@@ -226,11 +753,11 @@ def calculate(script, result=""):
                 raise Unsupported("脚本次数异常")
             if time.monotonic() > deadline:
                 raise Unsupported("脚本请求过多或超时")
-            if request.get("kind") in ("ajax", "connect", "post"):
+            if request.get("kind") in ("ajax", "connect", "post", "webView"):
                 net_calls += 1
                 if net_calls > MAX_NET_CALLS:
                     raise Unsupported("脚本网络请求过多")
-            host[key] = _host_value(ctx, request)
+            host[key] = _host_value(ctx, request, root)
             continue
         try:
             out, variables = reply
@@ -258,7 +785,7 @@ def as_text(v):
 TOKEN = re.compile(r"\{\{(.*?)\}\}|\{(\$[.\[].*?)\}|@get:\{([^{}]+)\}", re.DOTALL)
 
 
-def expand(raw, lookup=None, encode=None, static=False):
+def expand(raw, lookup=None, encode=None, static=False, address=False):
     ctx = current.get()
     if not ctx:
         return raw
@@ -270,6 +797,14 @@ def expand(raw, lookup=None, encode=None, static=False):
             val = ctx.variables.get(m[3], "")
         elif expr in ("title", "book.durChapterTitle"):
             val = ctx.env["chapter"]["title"]
+        elif expr in (
+            "encodeURIComponent(key)",
+            "java.encodeURIComponent(key)",
+        ):
+            # The expression already performs UTF-8 component escaping.
+            return quote(ctx.env["key"], safe="~()*!.'-")
+        elif re.fullmatch(r"java\.encodeURI\(key(?:,\s*['\"][\w-]+['\"])?\)", expr):
+            return "1" if static else as_text(calculate(expr))
         elif expr in ("page", "key", "key2", "baseUrl"):
             val = ctx.env[expr]
         elif expr in ("source.key", "source.getKey()", "source.bookSourceUrl"):
@@ -285,6 +820,8 @@ def expand(raw, lookup=None, encode=None, static=False):
             check_script(expr)
             val = "1" if static else calculate(expr)
         val = as_text(val)
+        if address and m.start() == 0 and val.startswith(("https://", "http://", "/")):
+            return val
         if encode and expr not in (
             "source.key",
             "source.getKey()",

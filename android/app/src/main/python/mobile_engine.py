@@ -25,10 +25,17 @@ def isolated_eval(payload):
     )
     try:
         return str(sandbox.evaluate(program))
-    except Exception:
-        raise Unsupported(
-            "脚本需要支持独立沙箱的新版 Android System WebView，或脚本执行失败"
-        ) from None
+    except jclass("java.lang.Exception") as exc:
+        # Report infrastructure errors without exposing user script text.
+        if isinstance(exc, jclass("java.util.concurrent.TimeoutException")):
+            raise Unsupported("独立脚本沙箱超时，未能确认书源是否可用") from None
+        if isinstance(exc, jclass("java.util.concurrent.ExecutionException")):
+            cause = exc.getCause()
+            if cause and cause.getClass().getSimpleName() == "SandboxDeadException":
+                raise Unsupported(
+                    "系统脚本沙箱已退出，请更新 Android System WebView"
+                ) from None
+        raise Unsupported("独立脚本沙箱未能执行此规则，请检查脚本或系统组件") from None
 
 
 def check(item, preflight=False, explain=False):
@@ -46,7 +53,19 @@ def check(item, preflight=False, explain=False):
 
 
 def dispatch(endpoint, payload):
-    if endpoint == "categories":
+    if endpoint == "ng-local":
+        from ng_local import review
+
+        if len(payload.encode()) > 12 * 1024 * 1024:
+            raise Problem("复检书源过多，请缩小范围")
+        result = review(json.loads(payload))
+    elif endpoint == "legado":
+        from legado_local import check_device
+
+        if len(payload.encode()) > 8 * 1024 * 1024:
+            raise Problem("复检书源过多，请缩小范围")
+        result = check_device(json.loads(payload))
+    elif endpoint == "categories":
         result = catalog()
     else:
         if len(payload.encode()) > 1024 * 1024:

@@ -50,6 +50,409 @@ class CompatibilityTest(unittest.TestCase):
         self.assertEqual(r["status"], "passed", r)
         return r
 
+    def test_first_page_alternative_before_request_options(self):
+        self.source["searchUrl"] = '/find<,?p={{page}}>,{"charset":"gbk"}'
+        self.passes()
+        self.source["exploreUrl"] = "分类::/find<,{{page}}.html>"
+        self.passes(options={"search": False})
+
+    def test_multiline_discovery_json(self):
+        self.source["exploreUrl"] = '[{"url":"/find"},{"url":"@js:\n1"}]'
+        self.passes(options={"search": False})
+
+    def test_selector_can_match_the_current_row(self):
+        self.pages[HOME + "find"] = (
+            '<ul><li class="item"><a href="/novel/1">春天</a></li></ul>'
+        )
+        self.source["ruleSearch"].update(
+            bookList="tag.ul@tag.li", bookUrl="class.item@tag.a@href"
+        )
+        self.source["ruleToc"]["chapterUrl"] = "a@href"
+        self.passes(repair=True)
+        self.assertEqual(self.visits, list(self.pages))
+
+    def test_missing_link_never_repairs_list_as_chapters(self):
+        self.source["ruleSearch"]["bookUrl"] = ".obsolete@href"
+        self.pages[HOME + "find"] = (
+            '<div class="books"><a href="/novel/1">春天</a></div>'
+        )
+        self.source["ruleSearch"]["bookList"] = ".books a"
+        self.pages[HOME + "novel/1"] = self.pages[HOME + "novel/a"]
+        r = self.verify(repair=True)
+        self.assertNotIn("ruleToc", r["patch"])
+        self.assertNotIn("ruleContent", r["patch"])
+
+    def test_class_and_attribute_variants(self):
+        self.pages[HOME + "find"] = (
+            '<li class="003"><a href="/novel/1" class="link main">春天</a></li>'
+        )
+        self.source["ruleSearch"].update(
+            bookList="li.003 > a[class=link main]", name="class. link main@text"
+        )
+        self.source["ruleBookInfo"]["init"] = (
+            '@put:{n:"[property$=book_name|title]@content"}'
+        )
+        self.passes()
+
+    def test_js_replacement_on_each_page(self):
+        self.pages[HOME + "novel/a"] += '<a id="next" href="b">下页</a>'
+        self.pages[HOME + "novel/b"] = '<p id="content">开乙</p>'
+        self.source["ruleContent"].update(
+            nextContentUrl="#next@href", replaceRegex="@js:result.replace('开','')"
+        )
+        with patch("rule_context._run_worker", side_effect=AssertionError):
+            self.assertIsNone(verify(self.source, preflight=True))
+        self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+        self.source["ruleContent"]["replaceRegex"] = "<js>''</js>"
+        self.assertEqual(self.verify()["tags"], ["搜索正文失效"])
+        self.source["ruleContent"]["replaceRegex"] = "@js:eval(result)"
+        self.assertEqual(verify(self.source, preflight=True)["status"], "unsupported")
+
+    def test_java_variable_and_library(self):
+        self.source["jsLib"] = "function readVar(k){return java.get(k)}"
+        self.source["ruleContent"]["content"] = (
+            "@js:java.put('n', '春天'); readVar('n')"
+        )
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_js_chapter_number_and_trailing_replacement(self):
+        self.pages[HOME + "novel/1"] = DETAIL.replace("第一章", "第两千零三十章春天")
+        self.source["ruleToc"]["chapterName"] = (
+            "text@js:result.replace(/第.+章/,java.toNumChapter(result))\n##章##章 ·"
+        )
+        self.assertEqual(self.passes()["branches"][0]["chapter"], "第2030章 ·春天")
+
+    def test_literal_android_is_not_an_android_api(self):
+        self.source["ruleContent"]["content"] = (
+            '@js:result.includes("Android") ? "" : "甲"'
+        )
+        self.passes()
+        self.source["ruleContent"]["content"] = "@js:android.os.Build.MODEL"
+        self.assertEqual(verify(self.source, preflight=True)["status"], "unsupported")
+
+    def test_implicit_elements_and_string_list(self):
+        self.source["ruleSearch"]["bookList"] = "@js:java.getElements('.book-list@a')"
+        self.source["ruleContent"]["content"] = (
+            "@js:java.getStringList('div@text').toArray().join('-')"
+        )
+        self.assertIn("5 字", self.passes()["steps"][-1]["note"])
+
+    def test_java_lists_support_is_empty(self):
+        self.source["ruleContent"]["content"] = (
+            "@js:java.getElements('.missing').isEmpty() && "
+            "!java.getStringList('div@text').isEmpty() && "
+            "java.getElement('.missing').isEmpty() ? '正文' : ''"
+        )
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_missing_intro_marker_in_long_chapter(self):
+        from expressions import substitute, transformation
+
+        rule = transformation(r"(\s|\S)*?前言结束|广告")
+        self.assertEqual(substitute("正文" * 5000 + "广告尾", rule), "正文" * 5000 + "尾")
+        self.assertEqual(substitute("开头广告\n前言结束正文广告尾", rule), "正文尾")
+        self.assertEqual(substitute("甲前言结束乙前言结束丙", rule), "丙")
+
+    def test_encoded_keyword_is_not_escaped_twice(self):
+        self.source["searchUrl"] = "/find?q={{encodeURIComponent(key)}}"
+        self.pages[HOME + "find?q=%E6%98%A5%20%2B"] = LIST
+        self.passes(key="春 +")
+
+    def test_shortcuts_without_script_engine(self):
+        self.source["searchUrl"] = "{{cookie.removeCookie(source.getKey())}}\n/find"
+        self.source["ruleBookInfo"]["tocUrl"] = "<js>baseUrl</js>"
+        self.source["ruleContent"]["content"] = "@js:result"
+        with patch("rule_context._run_worker", side_effect=AssertionError):
+            self.passes()
+
+    def test_script_engine_error_is_preserved(self):
+        from rule_context import Unsupported
+
+        self.source["ruleContent"]["content"] = "@js:result.trim()"
+        with patch(
+            "rule_context._run_worker", side_effect=Unsupported("设备缺少脚本沙箱")
+        ):
+            self.assertIn("设备缺少脚本沙箱", self.verify()["error"])
+
+    def test_html_keeps_paragraphs_for_scripts_and_replacements(self):
+        self.pages[HOME + "novel/a"] = (
+            '<div id="content"><p>广告</p>\n<p>第二段</p><script>unused()</script></div>'
+        )
+        self.source["ruleContent"]["content"] = "#content@html##广告.*"
+        self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+        self.source["ruleContent"]["content"] = (
+            "#content@html@js:result.includes('<p>第二段</p>') && "
+            "!result.includes('unused') ? '正文' : ''"
+        )
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+        self.source["ruleContent"]["content"] = "#content@html"
+        self.pages[HOME + "novel/a"] = '<p id="content"><br></p>'
+        self.assertEqual(self.verify()["status"], "failed")
+
+    def test_implicit_table_body(self):
+        self.pages[HOME + "novel/1"] = (
+            '<table><tr><td><a href="a">第一章</a></td></tr></table>'
+        )
+        for selector in ("table tbody > tr > td > a", "tag.table@tbody@tr@a"):
+            self.source["ruleToc"]["chapterList"] = selector
+            self.passes()
+
+    def test_json_string_list(self):
+        self.pages[HOME + "novel/a"] = {"data": [{"image": "甲"}, {"image": "乙"}]}
+        self.source["ruleContent"]["content"] = (
+            '@js:java.getStringList("$.data[*]image").toArray().join(",")'
+        )
+        self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+
+    def test_xpath_with_xml_declaration(self):
+        self.pages[HOME + "novel/1"] = '<?xml version="1.0" encoding="utf-8"?>' + DETAIL
+        self.source["ruleBookInfo"]["name"] = "//h1/text()"
+        self.assertIn("春天 ·", self.passes()["steps"][1]["note"])
+
+    def test_multiple_next_links_are_not_recursive(self):
+        self.source["ruleContent"]["nextContentUrl"] = '@js:[baseUrl+"2",baseUrl+"3"]'
+        self.pages[HOME + "novel/a2"] = '<p id="content">甲</p>'
+        self.pages[HOME + "novel/a3"] = '<p id="content">乙</p>'
+        self.assertIn("6 字", self.passes()["steps"][-1]["note"])
+
+    def test_element_and_temporary_document(self):
+        self.source["ruleSearch"]["bookList"] = "@js:java.getElement('.book-list a')"
+        self.source["ruleToc"]["chapterList"] = (
+            """@js:java.setContent('<ul><li><a href="a">序</a></li></ul>');"""
+            """java.getElements("tag.ul@li@a")"""
+        )
+        self.source["ruleContent"]["content"] = (
+            """@js:java.getElement('#content').text()+java.getElement('#p').attr('id')"""
+        )
+        self.assertIn("3 字", self.passes()["steps"][-1]["note"])
+
+    def test_set_content_keeps_element_and_skips_volume_preview(self):
+        self.pages[HOME + "novel/1"] = (
+            '<h1>书</h1><div class="chapters">'
+            '<a class="heading" href="/overview#preface">卷一</a>'
+            '<a href="a"><span>第一章</span></a>'
+            + '<a href="b">二</a>' * 60 + '</div>'
+        )
+        self.source["ruleToc"].update(
+            chapterList="""@js:java.getElements('.chapters a').toArray().map(el => {
+                java.setContent(el);
+                return {title:java.getString('text'), url:java.getString('href'),
+                        volume:!java.getElements('class.heading').isEmpty()};
+            })""",
+            chapterName="title", chapterUrl="url", isVolume="volume",
+        )
+        self.assertEqual(self.passes()["branches"][0]["chapter"], "第一章")
+
+    def test_deferred_class_selection_keeps_original_row(self):
+        self.pages[HOME + "novel/a"] = '<div><span class="by">甲</span></div>'
+        self.source["ruleContent"]["content"] = """@js:
+            java.setContent(java.getElements("div")[0]);
+            const found = java.getElements("class.by");
+            java.setContent("<div>乙</div>");
+            !found.isEmpty() && Object.keys(found).length === 1 &&
+              found.size() === 1 ? found.get(0).text() : ""
+        """
+        self.assertIn("1 字", self.passes()["steps"][-1]["note"])
+
+    def test_host_selector_cannot_run_nested_scripts(self):
+        self.source["ruleContent"]["content"] = """@js:java.getString("@js:result")"""
+        self.assertEqual(self.verify()["status"], "unsupported")
+
+    def test_redirect_metadata_and_variable_lookup(self):
+        self.source["searchUrl"] = (
+            "{{java.connect(source.getKey()).raw().request().url()}}find"
+        )
+        self.pages[HOME] = "<h1>首页</h1>"
+        self.passes()
+        self.assertEqual(self.visits[:2], [HOME, HOME + "find"])
+        self.source["searchUrl"] = (
+            "@js:java.get(source.getKey(),{}).headers('Location')[0] || '/find'"
+        )
+        self.passes()
+
+    def test_template_returns_absolute_address(self):
+        self.source["searchUrl"] = "{{'https://books.example.org/find'}}"
+        self.passes()
+
+    def test_host_query_inside_try_catch(self):
+        self.source["ruleContent"]["content"] = (
+            """@js:try { java.getString('#content@text') } catch(e) { '' }"""
+        )
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_jsoup_indexing_and_remove(self):
+        self.source["ruleContent"][
+            "content"
+        ] = """@js:var a=org.jsoup.Jsoup.parse('<p>甲<i>乙</i></p><p>丙</p>').select('p');
+            var s='';for(var i in a){a[i].select('i').remove();s+=a[i].html()}
+            s==='甲丙' ? s : ''"""
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_get_element_returns_all_rows(self):
+        self.source["ruleContent"]["content"] = (
+            """@js:var rows=java.getElement('div'); rows[1].text()"""
+        )
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_source_fields_and_decoding(self):
+        self.source["bookSourceType"] = "0"
+        self.source["ruleToc"]["preUpdateJs"] = (
+            "source.put('n','春'); book.variable='风'"
+        )
+        self.source["ruleContent"]["content"] = (
+            "@js:source.get('n') + book.variable + source.bookSourceType + "
+            "java.hexDecodeToString('e5a4a9') + java.base64Decode('YQ==')"
+        )
+        self.assertIn("5 字", self.passes()["steps"][-1]["note"])
+
+    def test_js_around_url_and_legacy_placeholders(self):
+        self.pages[HOME + "find?q=%E6%98%A5"] = LIST
+        self.source["searchUrl"] = (
+            "<js>cookie.removeCookie(source.key)</js>\n/find?q={key}\n@js:java.put('q',key);result"
+        )
+        self.source["ruleContent"]["content"] = "@js:java.get('q')"
+        self.assertIn("1 字", self.passes(key="春")["steps"][-1]["note"])
+
+    def test_conditional_device_calls(self):
+        self.source["ruleContent"]["content"] = (
+            "@js:if (result.includes('验证')) java.startBrowserAwait(baseUrl,'验证'); "
+            "java.getString('#content@text')"
+        )
+        self.passes()
+        self.pages[HOME + "novel/a"] = '<div id="content">验证</div>'
+        self.assertEqual(self.verify()["status"], "unsupported")
+
+    def test_webview_script_uses_page_reader(self):
+        def read(target):
+            if isinstance(target, Request) and target.web_view:
+                self.assertEqual(target.url, HOME + "novel/a")
+                return target.url, '<div id="txt">动态正文</div>'
+            return self.read(target)
+
+        self.source["ruleContent"]["content"] = (
+            "@js:java.getString('#txt@text',java.webView(null,baseUrl,null))"
+        )
+        result = verify(self.source, reader=read)
+        self.assertIn("4 字", result["steps"][-1]["note"])
+        self.source["ruleContent"]["content"] = (
+            "@js:java.webView(null,'https://other.example.org/',null)"
+        )
+        self.assertEqual(self.verify()["status"], "unsupported")
+
+    def test_js_row_methods_and_chaining(self):
+        self.source["ruleSearch"].update(
+            bookList="<js>java.getElement('div@a')</js><js>result</js>",
+            name="@js:result.ownText()",
+            bookUrl="@js:result.attr('href')",
+        )
+        self.passes()
+
+    def test_xpath_html_and_style(self):
+        self.pages[HOME + "novel/a"] = '<div style="text-indent: 2em;">正文</div>'
+        self.source["ruleContent"]["content"] = "div[style=text-indent: 2em;]@html"
+        self.passes()
+        self.source["ruleContent"]["content"] = (
+            """//div[@style]@html@js:result.includes('<div')?'正文':''"""
+        )
+        self.passes()
+
+    def test_toc_link_shortcuts(self):
+        self.pages[HOME + "novel/1"] = (
+            '<a href="/toc">目录</a><select><option value="/toc">全文</option></select>'
+        )
+        self.pages[HOME + "toc"] = DETAIL.replace('href="a"', 'href="/novel/a"')
+        for selector in ("text.目录", "option.value"):
+            self.source["ruleBookInfo"]["tocUrl"] = selector
+            self.passes()
+
+    def test_numeric_order_data_without_executing_page_code(self):
+        self.source["ruleToc"]["chapterList"] = (
+            ".chapters a<js>try {a=src.match(/var originalOrder = \\[.*\\];/)[0]\n"
+            "eval(String(a))\nlist=[]\nfor (i in result) {list[originalOrder[i]]=result[i]}\n"
+            "list\n} catch(err) {result}</js>"
+        )
+        self.pages[HOME + "novel/1"] = (
+            DETAIL + "<script>var originalOrder = [1,0];</script>"
+        )
+        self.pages[HOME + "novel/b"] = '<p id="content">乙</p>'
+        self.assertEqual(self.passes()["branches"][0]["chapter"], "第二章")
+        for data in ("[0,0]", "[0,1000000]", "[1,call()]"):
+            self.pages[HOME + "novel/1"] = (
+                DETAIL + f"<script>var originalOrder = {data};</script>"
+            )
+            self.assertEqual(self.verify()["status"], "unsupported")
+
+    def test_nested_template_replacement_and_variable(self):
+        self.source["ruleSearch"]["bookUrl"] = "{{@@a@href##[.]html}}"
+        self.pages[HOME + "find"] = LIST.replace("/novel/1", "/novel/1.html")
+        self.source["ruleBookInfo"]["init"] = '@put:{name:"h1@text\n##标题"}'
+        self.source["ruleBookInfo"]["name"] = "@get:{name}"
+        self.source["ruleContent"]["content"] = "#content@html####开"
+        self.assertIn("1 字", self.passes()["steps"][-1]["note"])
+
+    def test_template_literal_and_batched_reads(self):
+        self.source["searchUrl"] = '{{java.put("u",`/find?q=${key}`)}}'
+        self.pages[HOME + "find?q=春"] = LIST
+        self.source["ruleContent"]["content"] = (
+            "@js:java.ajaxAll([source.key+'first',source.key+'second'])"
+            ".map(x=>x.body()).join('')"
+        )
+        self.pages[HOME + "first"] = "甲"
+        self.pages[HOME + "second"] = "乙"
+        self.assertIn("2 字", self.passes(key="春")["steps"][-1]["note"])
+
+    def test_matched_detail_url_wins_over_unrelated_list(self):
+        self.source["bookUrlPattern"] = r"https://books\.example\.org/find"
+        self.pages[HOME + "find"] = LIST + DETAIL.replace('href="a"', 'href="/novel/a"')
+        self.passes()
+        self.assertNotIn(HOME + "novel/1", self.visits)
+
+    def test_script_library_limit_does_not_skip_neighbors(self):
+        from app import app
+
+        payload = [
+            {"source": dict(self.source, jsLibTooLong=True)},
+            {"source": self.source},
+        ]
+        result = app.test_client().post("/api/preflight", json=payload).get_json()
+        self.assertIn("脚本库过长", result[0]["error"])
+        self.assertIsNone(result[1])
+
+    def test_script_connection_options_follow_search_policy(self):
+        self.source["searchUrl"] = (
+            """@js:java.connect('/find,'+JSON.stringify({method:'POST',body:'q='+key})).url()"""
+        )
+        self.passes(key="春")
+        self.assertEqual(self.visits[0].body, b"q=%E6%98%A5")
+        for dest in ("https://other.example.org/find", "/login"):
+            self.visits.clear()
+            self.source["searchUrl"] = (
+                "@js:java.connect('"
+                + dest
+                + ",'+JSON.stringify({method:'POST',body:'q='+key})).url()"
+            )
+            self.assertEqual(self.verify()["status"], "unsupported")
+            self.assertFalse(self.visits)
+
+    def test_script_list_rows_keep_element_methods(self):
+        self.source["ruleSearch"]["bookList"] = (
+            ".book-list a@js:result.toArray().filter(x=>x.text().includes('春'))"
+        )
+        self.source["ruleContent"]["content"] = "@js:java.getElements('div')[1].text()"
+        self.assertIn("2 字", self.passes()["steps"][-1]["note"])
+
+    def test_xpath_rows_keep_root_attributes(self):
+        self.source["ruleToc"]["chapterList"] = "//div[@class='chapters']/a"
+        self.passes()
+
+    def test_refresh_toc_uses_fresh_detail(self):
+        self.source["ruleToc"]["preUpdateJs"] = "java.refreshTocUrl()"
+        self.source["ruleBookInfo"]["tocUrl"] = "a.toc@href"
+        self.pages[HOME + "novel/1"] = '<a class="toc" href="toc">目录</a>'
+        self.pages[HOME + "novel/toc"] = DETAIL
+        self.passes()
+        self.assertIn(HOME + "novel/toc", self.visits)
+
     def test_gbk_post(self):
         self.source["searchUrl"] = (
             "/find, { method: 'post', charset:'gbk', body:'q={{key}}&page={{page}}&submit=搜索', }"
@@ -318,18 +721,12 @@ class HostScriptTest(unittest.TestCase):
         }
 
     def run_check(self, content, fetch_body=None):
-        class FakeReader:
-            def __init__(self, *args, **kwargs):
-                pass
+        def read(target):
+            if target == self.HOME + "extra":
+                return target, fetch_body
+            return self.read(target)
 
-            def __call__(self, target):
-                return "https://books.example.org/extra", fetch_body
-
-        with (
-            patch("verification.Reader", return_value=self.read),
-            patch("rule_context.Reader", FakeReader),
-        ):
-            return verify(self.source(content), options={"discovery": False})
+        return verify(self.source(content), reader=read, options={"discovery": False})
 
     def test_java_ajax_uses_bounded_fetch(self):
         body = '<div id="content">' + "外" * 60 + "</div>"
@@ -608,7 +1005,6 @@ class WebViewPaginationTest(unittest.TestCase):
         )
 
     def test_reader_routes_webview_request(self):
-        import fetch
 
         reader = Reader(timeout=20)
         with (
@@ -634,15 +1030,28 @@ class WebViewPaginationTest(unittest.TestCase):
         self.assertEqual(req.web_view, True)
         self.assertEqual(req.url, self.HOME + "find")
 
-    def test_webview_cache(self):
-        import fetch
+    def test_webview_cache_is_per_attempt(self):
+        from fetch import Reader, Request
+        req = Request("https://a.example.org/", web_view=True)
+        with patch("fetch._render_web_view", side_effect=["<b>first</b>", "<b>next</b>"]) as render:
+            first = Reader()
+            self.assertEqual(first(req)[1].text, "first")
+            self.assertEqual(first(req)[1].text, "first")
+            self.assertEqual(Reader()(req)[1].text, "next")
+        self.assertEqual(render.call_count, 2)
 
-        fetch._WEB_CACHE.clear()
-        with patch("fetch._render_web_view", return_value="<html></html>") as render:
-            self.assertEqual(fetch.web_view("https://a.example.org/"), "<html></html>")
-            self.assertEqual(fetch.web_view("https://a.example.org/"), "<html></html>")
-        render.assert_called_once()
-        fetch._WEB_CACHE.clear()
+    def test_android_webview_timeout_is_retryable(self):
+        import fetch
+        from unittest.mock import Mock
+        java = Mock()
+        java.jclass.return_value.fetch.side_effect = RuntimeError("java.util.concurrent.TimeoutException: WebView render timed out")
+        with patch.object(fetch.sys, "platform", "android"), patch("fetch.resolve"), patch.dict("sys.modules", java=java):
+            with self.assertRaises(fetch.FetchTimeout):
+                fetch.web_view("https://a.example.org/")
+            java.jclass.return_value.fetch.side_effect = RuntimeError("render failed")
+            with self.assertRaises(fetch.Problem) as failure:
+                fetch.web_view("https://a.example.org/")
+            self.assertNotIsInstance(failure.exception, fetch.FetchTimeout)
 
 
 class WebViewEntryTest(unittest.TestCase):

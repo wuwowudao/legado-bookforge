@@ -5,16 +5,29 @@ plugins {
 
 android {
     namespace "io.github.wuwowudao.bookforge"
+    buildFeatures { aidl true }
     compileSdk 35
     defaultConfig {
         applicationId "io.github.wuwowudao.bookforge"
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName "0.3.0"
+        versionCode 7
+        versionName "0.5.2"
         ndk { abiFilters "arm64-v8a", "x86_64" }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
+    // Keep the preview install independent of the maintainer-signed release.
+    buildTypes {
+        preview {
+            initWith release
+            applicationIdSuffix ".preview"
+            versionNameSuffix "-preview"
+            debuggable false
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    testBuildType = project.hasProperty("testPreview") ? "preview" : "debug"
     sourceSets.main.assets.srcDir("generated/assets")
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -31,7 +44,9 @@ chaquopy {
             install "urllib3==2.8.1"
             install "certifi==2026.11.20"
             install "regex==2024.9.11"
-            install "lxml==5.3.0"
+            // The Android libxml2 and libxslt wheels still require 4 KiB pages.
+            install "elementpath==5.1.4"
+            install "html5lib==1.1"
             install "jsonpath-ng==1.18.0"
             install "json5==0.17.3"
             install "opencc-python-reimplemented==0.1.7"
@@ -43,6 +58,7 @@ chaquopy {
 
 dependencies {
     implementation "androidx.webkit:webkit:1.12.1"
+    implementation "app.cash.zipline:zipline-android:1.27.0"
     implementation "androidx.javascriptengine:javascriptengine:1.0.0"
     androidTestImplementation "androidx.test:runner:1.6.2"
     androidTestImplementation "androidx.test.ext:junit:1.2.1"
@@ -54,8 +70,12 @@ def collectEngine = tasks.register("collectEngine", Sync) {
     into("generated")
     from("../..") {
         include "categories.py", "engine.py", "expressions.py", "fetch.py", "media.py",
-                "requests_legacy.py", "rule_context.py", "verification.py", "js_worker.py",
+                "requests_legacy.py", "rule_context.py", "rule_codec.py", "verification.py", "js_worker.py",
                 "reference.json"
+        into "python"
+    }
+    from("../../static/legado-mcp.py") {
+        rename "legado-mcp.py", "ng_receipts.py"
         into "python"
     }
     from("../../static") {

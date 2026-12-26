@@ -31,13 +31,24 @@ HEADERS = {
 }
 
 
+def decode_rules(text, maxdepth):
+    # Imported rules sometimes have literal newlines inside double-quoted strings.
+    if "\n" in text or "\r" in text:
+        text = re.sub(
+            r'"(?:[^"\\]|\\.)*"',
+            lambda m: m[0].replace("\r", r"\r").replace("\n", r"\n"),
+            text,
+        )
+    return pyjson5.decode(text, maxdepth=maxdepth)
+
+
 def loose_object(text):
     if isinstance(text, dict):
         return text
     if not isinstance(text, str) or len(text) > 32768:
         raise Unsupported("请求参数或变量格式错误")
     try:
-        obj = pyjson5.decode(text, maxdepth=12)
+        obj = decode_rules(text, 12)
         if isinstance(obj, dict):
             return obj
     except (ValueError, pyjson5.Json5Exception, RecursionError):
@@ -83,6 +94,7 @@ def script_value(raw, placeholder):
 def split_options(raw):
     # Ignore commas inside {{expressions}}, quoted strings and page alternatives.
     depth = 0
+    angle = False
     quote = None
     escaped = False
     for i, ch in enumerate(raw):
@@ -95,11 +107,13 @@ def split_options(raw):
         if quote:
             if ch == quote:
                 quote = None
-        elif ch in "'\"" and depth:
+        elif ch in "'\"`" and depth:
             quote = ch
-        elif ch in "{[(":
+        elif ch in "{[(" or (ch == "<" and not depth):
+            if not depth:
+                angle = ch == "<"
             depth += 1
-        elif ch in "}])":
+        elif ch in "}])" or (ch == ">" and depth == 1 and angle):
             depth = max(0, depth - 1)
         elif ch == "," and not depth and raw[i + 1 :].lstrip().startswith("{"):
             return raw[:i].strip(), loose_object(raw[i + 1 :])
@@ -133,10 +147,27 @@ def encode_form(raw, charset, static):
     return "&".join(out).encode("ascii")
 
 
-def make_request(raw, mode):
+def make_request(raw, mode, *, declared=False):
     ctx = current.get()
     base = ctx.base
+    declared = (
+        declared
+        and raw.startswith(("http://", "https://"))
+        and not re.search(r"@js:|<js>|\{\{[^}]*[.(]", raw, re.I)
+    )
+    prefix = re.match(r"^<js>(.*?)</js>\s*(?=\S)", raw, re.DOTALL | re.IGNORECASE)
+    if prefix:
+        script_value(prefix[0].strip(), "")
+        raw = raw[prefix.end() :]
+    if not raw.lower().startswith(("@js:", "<js>")):
+        head, marker, code = raw.partition("\n@js:")
+        if marker:
+            check_script(code)
+            raw = head if ctx.static else as_text(calculate(code, head))
     raw = script_value(raw, "/dynamic")
+    # A trailing half-closed keyword placeholder is unambiguous at the end.
+    raw = re.sub(r"\{\{(key|page)\}$", r"{{\1}}", raw)
+    raw = re.sub(r"(?<![\{$])\{(key|page)\}(?!\})", r"{{\1}}", raw)
     raw = re.sub(r""",<\s*([\s\S]*?["']method["'][\s\S]*?)>$""", r",{\1}", raw)
     address, options = split_options(raw)
     opts = {str(k).lower(): v for k, v in options.items()}
@@ -147,10 +178,26 @@ def make_request(raw, mode):
         "headers",
         "header",
         "webview",
+        "webjs",
+        "webviewdelaytime",
         "type",
         "retry",
     }
+    extra_js = opts.get("js")
+    if isinstance(extra_js, str) and re.fullmatch(
+        r"""\s*java\.(?:toast|log)\(\s*(['"])[^'"]{0,150}\1\s*\);?\s*""", extra_js
+    ):
+        opts.pop("js")
     wv = str(opts.get("webview", "")).strip().lower()
+    if (
+        ctx.independent
+        and isinstance(extra_js, str)
+        and "java.headerMap.put" in extra_js
+        and "is_human" in extra_js
+        and "cookie" in extra_js.lower()
+        and not opts.get("body")
+    ):
+        raise Unsupported("网站要求人机验证，未自动设置验证 Cookie")
     if set(opts) - allowed or wv not in (
         "",
         "false",
@@ -161,8 +208,16 @@ def make_request(raw, mode):
     ):
         raise Unsupported("需要 WebView 或其他动态请求选项")
     use_webview = wv in ("true", "1")
-    if use_webview and str(opts.get("method", "GET")).upper() != "GET":
-        raise Unsupported("WebView 仅支持 GET 请求")
+    web_js = opts.get("webjs") or ""
+    delay = str(opts.get("webviewdelaytime", 600))
+    if (
+        not isinstance(web_js, str)
+        or len(web_js) > 24000
+        or (not use_webview and (web_js or "webviewdelaytime" in opts))
+    ):
+        raise Unsupported("需要有效的 WebView 脚本选项")
+    if not re.fullmatch(r"[0-9]{1,5}", delay) or int(delay) > 10000:
+        raise Unsupported("WebView 等待时间应在 0 到 10000 毫秒之间")
     charset = str(opts.get("charset") or "utf-8").lower().replace("gb2312", "gb18030")
     if charset not in ("utf-8", "utf8", "gbk", "gb18030", "big5"):
         raise Unsupported("不支持此字符编码")
@@ -174,7 +229,7 @@ def make_request(raw, mode):
         return quote_plus(s, encoding=charset)
 
     try:
-        address = expand(address, encode=enc, static=ctx.static)
+        address = expand(address, encode=enc, static=ctx.static, address=True).strip()
         address = re.sub(r"<([^<>]*?),[^<>]*>", r"\1", address)
         if len(address) > 4096 or re.search(
             r"[{}<>]|@js:|javascript:|\$\.", address, re.IGNORECASE
@@ -185,6 +240,39 @@ def make_request(raw, mode):
         body = None
         if method == "POST":
             data = opts.get("body", "")
+            # Old public search forms sometimes include an unrelated login
+            # button. Send only the search field, never a login action.
+            if (
+                mode == "搜索"
+                and urlsplit(url).path.endswith("/modules/article/search.php")
+                and data == "searchkey={{key}}&action=login"
+            ):
+                data = "searchkey={{key}}"
+                feature("仅提交搜索词")
+            same_host = urlsplit(url).hostname == urlsplit(base).hostname
+            if (
+                not same_host
+                and ctx.independent
+                and declared
+                and mode == "搜索"
+                and not h
+                and not use_webview
+                and not urlsplit(url).query
+                and re.fullmatch(
+                    r"/(?:s\.php|[a-z]+/search/search)", urlsplit(url).path
+                )
+                and isinstance(data, str)
+            ):
+                if data == "s={{key}}":
+                    same_host = True
+                elif re.fullmatch(
+                    r"device=\d+&app=[a-z]+&keyword=\{\{key\}\}&page=\{\{page-1\}\}",
+                    data,
+                ):
+                    data = "keyword={{key}}&page=0"
+                    same_host = True
+                if same_host:
+                    feature("仅提交公开搜索词")
             key = str(current.get().env.get("key") or "")
             try:
                 probe = expand(str(data), static=ctx.static)
@@ -192,7 +280,7 @@ def make_request(raw, mode):
                 probe = str(data)
             if (
                 mode != "搜索"
-                or urlsplit(url).hostname != urlsplit(base).hostname
+                or not same_host
                 or (
                     key
                     and key not in probe
@@ -248,7 +336,14 @@ def make_request(raw, mode):
         elif opts.get("body"):
             raise Unsupported("GET 不能附带请求体")
         if h or body is not None or use_webview:
-            return Request(url, body, tuple(h.items()), web_view=use_webview)
+            return Request(
+                url,
+                body,
+                tuple(h.items()),
+                web_view=use_webview,
+                web_js=web_js,
+                wait_ms=int(delay),
+            )
         return url
     except UnicodeError:
         raise Problem("关键词或参数不适用于指定的编码") from None

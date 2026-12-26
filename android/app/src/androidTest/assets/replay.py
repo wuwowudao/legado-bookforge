@@ -1,13 +1,16 @@
 """Exercise the actual packaged Python wheels on Android with offline HTML."""
+import base64
 import json
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
-from lxml import html
+from expressions import evaluate, parse, raw_text, value
 from opencc import OpenCC
 
+from fetch import literal_page, literal_book_data
 from mobile_engine import dispatch
 from requests_legacy import loose_object
+from rule_codec import transform
 from rule_context import Session, calculate, current
 from java import jclass
 supported = jclass("androidx.javascriptengine.JavaScriptSandbox")
@@ -25,8 +28,24 @@ def read_page(url):
 def run(action, **data):
     return json.loads(dispatch(action, json.dumps(data)))
 
+codec = ["0123456789abcdef", "AES/CBC/PKCS7Padding", "0123456789abcdef"]
+encoded = transform(json.dumps(["encode", "春天", *codec]))
+assert transform(json.dumps(["decode", encoded, *codec])) == "春天"
+encoded_html = base64.b64encode("<h1>春天</h1>".encode()).decode()
+wrapper = ('<script>html_b="' + encoded_html + '";var decodedHtml=decodeURIComponent(escape(atob(html_b)));'
+           'document.writeln(decodedHtml);</script>')
+assert literal_page(BeautifulSoup(wrapper, "html.parser")) == "<h1>春天</h1>"
+payload = base64.b64encode(b'%7B%22chapter_list%22%3A%5B%5D%7D').decode()
+assert literal_book_data('dstr="' + payload + '";window["book_data"]=JSON.parse(decodeURIComponent(window.atob(dstr)));') == {"chapter_list":[]}
 assert loose_object("{name: '春',}")["name"] == "春"
-assert html.fromstring(pages[home]).xpath("//a/text()") == ["春天"]
+assert evaluate(pages[home], parse("//a/text()")) == ["春天"]
+chapters = evaluate(pages[home + "novel/1"], parse('//div[@class="chapters"]/a'))
+assert len(chapters) == 2
+assert value(chapters[0], parse("./@href", True)) == "a"
+assert value(chapters[0], parse("./text()", True)) == "第一章"
+assert evaluate(chapters[0], parse("./following-sibling::a/@href")) == ["b"]
+assert 'href="a"' in raw_text(chapters[0])
+assert value(chapters[1], parse("a@href", True)) == "b"
 assert OpenCC("t2s").convert("書") == "书"
 with patch("engine.Reader", return_value=read_page), patch("verification.Reader", return_value=read_page):
     made = run("make", url=home)
@@ -35,6 +54,8 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     assert source["bookSourceGroup"]
     opts = {"search": False}
     assert run("check", source=source, options=opts)["status"] == "passed"
+    direct = run("check", source=source, options={**opts, "independent": True})
+    assert direct.get("direct") and direct["status"] == "passed" and direct["completedSteps"] == 4, direct
     source["ruleContent"]["content"] = "@css:#missing@text"
     assert run("check", source=source, options=opts)["status"] == "failed"
     repaired = run("check", source=source, options=opts, repair=True)
@@ -45,5 +66,6 @@ if supported.isSupported():
     token = current.set(Session(home, "", False))
     try:
         assert calculate("result.trim()", "  春  ") == "春"
+        assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
     finally:
         current.reset(token)

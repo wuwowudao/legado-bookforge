@@ -16,17 +16,35 @@ RUNTIME = r"""
       const {input, script, env, vars, base} = job;
       const host = job.host || {};
       const toJSON = JSON.stringify;
+      if (host.clock) {
+        const Clock = Date;
+        const Now = function (...args) {
+          if (!new.target) return new Clock(host.clock).toString();
+          return args.length ? new Clock(...args) : new Clock(host.clock);
+        };
+        Now.prototype=Clock.prototype;
+        Object.setPrototypeOf(Now,Clock);
+        Now.now=()=>host.clock;
+        globalThis.Date=Now;
+        let seed=host.seed;
+        Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+      }
       const get = k => vars[k] ?? '';
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
-      const source = {key: base, bookSourceUrl: base, getKey: () => base,
+      const source = {get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
+          getLoginHeader: () => null, header: env.safeHeaders, putVariable: v => put("_source", v),
+          bookSourceName: env.bookSourceName ?? "", bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
 
       // 宿主调用：命中缓存就返回，未命中抛出一次性请求，由外层补齐后重跑。
+      let pending;
       const call = (kind, payload) => {
         const key = kind + "\u0000" + payload;
         if (Object.prototype.hasOwnProperty.call(host, key)) return host[key];
-        throw new Error("__HOST__" + toJSON({kind: kind, payload: payload}));
+        // User try/catch must not swallow the request to the host.
+        pending ??= {kind, payload};
+        throw new Error("Host request pending");
       };
 
       const utf8 = s => {
@@ -60,6 +78,7 @@ RUNTIME = r"""
                     ((B64.indexOf(clean[i+2]) & 63) << 6) | (B64.indexOf(clean[i+3]) & 63);
           bytes.push((n >> 16) & 255, (n >> 8) & 255, n & 255);
         }
+        bytes.length = Math.floor(clean.length * 3 / 4);
         let out = "";
         for (let i = 0; i < bytes.length;) {
           const b = bytes[i];
@@ -114,45 +133,323 @@ RUNTIME = r"""
       };
 
       // org.jsoup：选择交给宿主（bs4），这里只做一层薄壳。
-      const el = (data) => ({
-        text: () => data.text, toString: () => data.text,
-        attr: k => (data.attrs && data.attrs[k] != null ? String(data.attrs[k]) : ""),
-        html: () => data.html, outerHtml: () => data.outerHtml,
-        select: sel => collection(JSON.parse(call("select", toJSON({html: data.outerHtml, css: String(sel)})))),
-        tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
-      });
-      const collection = (rows) => {
+      const elementInfo = new WeakMap();
+      const el = data => {
+        const element = {
+          toJSON: () => data.outerHtml, text: () => data.text, ownText: () => data.own.trim(), toString: () => data.outerHtml,
+          attr: k => String(data.attrs[k] ?? ""),
+          attributes: () => Object.entries(data.attrs).map(([k,v]) => ({
+            getKey:()=>k, getValue:()=>v, toString:()=>k+'="'+v+'"',
+          })),
+          parent: () => ({attr: k=>String(data.parentAttrs[k] ?? "")}),
+          html: () => data.html, outerHtml: () => data.outerHtml,
+          select: sel => {
+            const css = String(sel);
+            const rows = data.lookups && Object.hasOwn(data.lookups,css) ? data.lookups[css] :
+              css === "a" && data.links != null ? data.links :
+              JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
+            return collection(rows, () => {
+              data.html = call("remove", toJSON({html: data.html, css}));
+            });
+          },
+          selectFirst: sel => element.select(sel).first(),
+          tagName: () => data.tag, id: () => data.id || "", className: () => data.cls || "",
+        };
+        elementInfo.set(element, data);
+        return element;
+      };
+      const collection = (rows, remove) => {
         const list = rows.map(el);
-        const out = {
-          size: () => list.length, length: list.length,
-          get: i => list[i] ?? el({text: "", html: "", outerHtml: "", attrs: {}}),
-          first: () => out.get(0), last: () => out.get(list.length - 1),
+        const methods = {
+          size: () => list.length,
+          isEmpty: () => list.length === 0,
+          get: i => list[i] ?? null,
+          first: () => list[0] ?? null, last: () => list.at(-1) ?? null,
           text: () => list.map(x => x.text()).join(" ").replace(/\s+/g, " ").trim(),
           html: () => list.map(x => x.html()).join(""),
           outerHtml: () => list.map(x => x.outerHtml()).join(""),
           attr: k => (list.length ? list[0].attr(k) : ""),
           eachText: () => list.map(x => x.text()),
           toArray: () => list,
-          forEach: fn => list.forEach(fn),
+          toJSON: () => list.map(x => x.outerHtml()),
+          toString: () => list.map(x => x.outerHtml()).join(""),
+          select: sel => {
+            const selected = sel === "a" && rows.every(r=>r.links)
+              ? collection(rows.flatMap(r=>r.links))
+              : Jsoup.parse(methods.outerHtml()).select(sel);
+            Object.defineProperty(selected, "remove", {
+              value: () => list.forEach(x => x.select(sel).remove()),
+            });
+            return selected;
+          },
+          remove,
         };
-        return out;
+        for (const [key, value] of Object.entries(methods))
+          Object.defineProperty(list, key, {value, configurable: true});
+        return list;
+      };
+      const localSelect = (node, css) => {
+        if (elementInfo.has(node)) {
+          const v=elementInfo.get(node);
+          if (v.tag===css) return collection([v]);
+          if ((css==="a" || css===v.tag+">a") && v.links) return collection(v.links);
+        }
+        return collection(JSON.parse(call("select",toJSON({html:String(node), css:String(css)}))));
       };
       const Jsoup = {parse: html => ({
-        select: sel => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(sel)})))),
+        selectFirst(sel) { return this.select(sel).first(); },
+        select: sel => localSelect(html,sel),
         text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
         body: () => ({text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()}),
         html: () => String(html), outerHtml: () => String(html),
       })};
 
-      const request = url => call("ajax", String(url || ""));
+      const getPayload = (url, headers) => toJSON([String(url || ""),
+        headers && typeof headers === "object" && !Array.isArray(headers) ? headers : null]);
+      const request = (url, headers) => call("ajax", getPayload(url, headers));
+      const toNumChapter = title => {
+        const match = /第([零〇一二两三四五六七八九十百千万0-9]{1,16})章/.exec(title);
+        if (!match) return title;
+        const units = {十: 10, 百: 100, 千: 1000, 万: 10000};
+        let total = 0, section = 0, number = 0;
+        for (const ch of match[1].replace(/两/g, "二").replace(/〇/g, "零")) {
+          const unit = units[ch];
+          if (unit === 10000) {
+            total += (section + number || 1) * unit;
+            section = number = 0;
+          } else if (unit) {
+            section += (number || 1) * unit;
+            number = 0;
+          } else {
+            const digit = "零一二三四五六七八九".indexOf(ch);
+            number = 10 * number + (digit < 0 ? Number(ch) : digit);
+          }
+        }
+        return "第" + (total + section + number) + "章";
+      };
+      const asList = list => Object.defineProperties(list.slice(), {
+        toArray: {value: function () { return this; }},
+        get: {value: function (i) { return this[i]; }},
+        size: {value: function () { return this.length; }},
+        isEmpty: {value: function () { return this.length === 0; }},
+      });
+      let queryPage = null, queryRow = null;
+      const query = (method, selector, page = queryPage) =>
+        call("query", toJSON([method, String(selector), page]));
+      const connect = (url, headers) => asResponse(call("connect", getPayload(url, headers)));
+      const asResponse = response => {
+        const urlValue = () => response.url;
+        return {
+          raw() { return this; },
+          request() { return this; },
+          body: () => response.body, toString: () => response.body,
+          code: () => 200, url: urlValue,
+          header: name => response.redirected && /^location$/i.test(name) ? response.url : null,
+          headers: name => response.redirected && /^location$/i.test(name) ? [response.url] : [],
+        };
+      };
+      // An inert argument list is allowed. Page text is never used as code.
+      const invalidData = () => call("invalidData", "");
+      const __bfData = (literal, handlers) => {
+        const m = /^\s*([A-Za-z]+)\(([\s\S]*)\)\s*;?\s*$/.exec(String(literal));
+        if (!m || !Object.hasOwn(handlers,m[1]) || !["d","x","decryptFunc"].includes(m[1]))
+          return invalidData();
+        let args;
+        try { args = JSON.parse("[" + m[2] + "]"); }
+        catch (_) { return invalidData(); }
+        const f = handlers[m[1]];
+        if (typeof f !== "function" || args.length !== f.length || !args.length ||
+            args.length > 4 || !args.every(x => typeof x === "string")) return invalidData();
+        return f(...args);
+      };
+      const __bfOrder = (text, n) => {
+        const m = /\boriginalOrder\s*=\s*([^;]*);/.exec(String(text));
+        if (!m || m[1].length > 30000 || !/^\[[0-9,\s]*\]\s*$/.test(m[1])) return invalidData();
+        let a;
+        try { a=JSON.parse(m[1]); } catch (_) { return invalidData(); }
+        if (a.length > 3000 || (n !== undefined && n !== a.length) ||
+            new Set(a).size !== a.length ||
+            !a.every(i=>Number.isInteger(i) && i>=0 && i<a.length)) return invalidData();
+        return a;
+      };
+      const __bfFields = text => {
+        const re = /var\s+(\w{1,40})\s*=\s*"(\w{1,512})";/gy;
+        let m, end=0;
+        while ((m=re.exec(text))) {
+          if (Object.hasOwn(globalThis,m[1]) || ["__proto__","prototype","constructor"].includes(m[1]))
+            return invalidData();
+          globalThis[m[1]]=m[2]; end=re.lastIndex;
+        }
+        if (!end || end !== text.length) return invalidData();
+      };
+      const bytes64 = s => {
+        const base64=String(s);
+        const v = {base64};
+        Object.defineProperty(v,"length",{get:()=>Math.floor(base64.replace(/[=\s]/g,"").length*3/4)});
+        return v;
+      };
+      const strBytes = s => bytes64(b64encode(String(s)));
+      const codec = (action,text,key,spec,iv="") =>
+        call("codec",toJSON([action,text,key,spec,iv]));
+      const decodeText = (text,key,spec,iv)=>codec("decode",text,key,spec,iv);
+      const symmetric = (spec,key,iv) => ({
+        decryptStr: text=>decodeText(text,key,spec,iv),
+        encryptBase64: text=>codec("encode",text,key,spec,iv),
+        encryptHex: text=>codec("hex",text,key,spec,iv),
+      });
+      const CryptoJS = {
+        MD5: text=>md5(String(text)),
+        enc:{Utf8:{parse:strBytes}, Base64:{parse:bytes64}},
+        mode:{CBC:"CBC"}, pad:{Pkcs7:"PKCS7Padding",ZeroPadding:"ZeroPadding"},
+        AES:{decrypt:(text,key,opts={})=>{
+          const value = decodeText(text.ciphertext ?? text,key,
+            "AES/"+(opts.mode ?? "CBC")+"/"+(opts.padding ?? "PKCS7Padding"),opts.iv);
+          return {toString:()=>value};
+        }},
+      };
+      const byteString = (text) => {
+        const data = String(text).replace(/\s/g,"").replace(/=+$/,"");
+        if (!/^[A-Za-z\d+/]*$/.test(data) || data.length%4===1 || data.length > 1500000)
+          return invalidData();
+        const out=[];
+        let n=0, bits=0;
+        for(const c of data) {
+          n=(n<<6)|B64.indexOf(c); bits+=6;
+          if(bits>=8) out.push((n>>(bits-=8))&255);
+        }
+        return out;
+      };
+      const byteValue = bytes => {
+        let b64="";
+        for(let i=0;i<bytes.length;i+=3){
+          const n=(bytes[i]<<16)|((bytes[i+1]||0)<<8)|(bytes[i+2]||0);
+          b64+=B64[(n>>18)&63]+B64[(n>>12)&63]+
+            (i+1<bytes.length?B64[(n>>6)&63]:"=")+(i+2<bytes.length?B64[n&63]:"=");
+        }
+        return {base64:b64};
+      };
+      // These are plain JavaScript value adapters. They have no class loader,
+      // reflection, native callbacks, network access or persistent state.
+      function JString(value) {
+        const s = value?.base64 !== undefined ? b64decode(value.base64) : String(value);
+        return new.target ? new String(s) : s;
+      }
+      function ByteSpec(bytes) {return bytes;}
+      function HashMap() {
+        const obj=Object.create(null);
+        Object.defineProperties(obj,{put:{value:(k,v)=>obj[k]=v},get:{value:k=>obj[k]}});
+        return obj;
+      }
+      const __bfLegacy={
+        HashMap, ArrayList, JString, SecretKeySpec:ByteSpec, IvParameterSpec:ByteSpec,
+        Base64:{
+          getDecoder:()=>({decode:s=>bytes64(JString(s))}),
+          decode:s=>bytes64(JString(s)), encodeToString:s=>s.base64, NO_WRAP:2,
+        },
+        Arrays:{copyOfRange:(s,a,b)=>byteValue(byteString(s.base64).slice(a,b))},
+        Cipher:{ENCRYPT_MODE:1,DECRYPT_MODE:2,getInstance(spec){
+          let direction,key,iv;
+          return {
+            init:(mode,k,v)=>{direction=mode;key=k;iv=v;},
+            doFinal:value=>{
+              if(direction===2) return decodeText(value,key,spec,iv);
+              if(direction===1) return bytes64(codec("encode",value,key,spec,iv));
+              return invalidData();
+            }
+          };
+        }},
+      };
+      Object.defineProperty(String.prototype,"getBytes",{value:function(){return strBytes(this);}});
       const java = {
-        getString: k => env.extracted?.[k] ?? "",
+        hexDecodeToByteArray:s=>{
+          if(!/^(?:[0-9a-f]{2})*$/i.test(s)) return invalidData();
+          return byteValue((String(s).match(/../g)||[]).map(x=>parseInt(x,16)));
+        },
+        strToBytes: strBytes,
+        base64DecodeToByteArray: bytes64,
+        HMacHex: (text,spec,key)=>codec("hmac",text,key,spec),
+        HMacBase64: (text,spec,key)=>codec("hmac64",text,key,spec),
+        createSymmetricCrypto: symmetric,
+        aesBase64DecodeToString: decodeText,
+        desBase64DecodeToString: decodeText,
+        desEncodeToBase64String: (text,key,spec,iv)=>codec("encode",text,key,spec,iv),
+        toNumChapter,
+        setContent: html => {
+          queryPage = String(html);
+          // Reuse the host's parsed row for simple lookups. Long chapter lists
+          // otherwise require several worker round trips per link.
+          queryRow = queryPage.length < 24000 ? elementInfo.get(html) : null;
+        },
+        getStringList: (k, page) => asList(query("getStringList", k, page)),
+        getString: (k, page) => {
+          if (queryRow && page === undefined) {
+            if (k === "text" && queryRow.label != null) return queryRow.label;
+            if ((k === "href" || k === "src") && (queryRow.attrs[k] ?? "").length < 500)
+              return (queryRow.attrs[k] ?? "").trim();
+          }
+          return query("getString", k, page);
+        },
+        startBrowser: () => call("interactive", ""),
+        open: () => call("interactive",""),
+        refreshExplore: () => call("interactive",""),
+        showBrowser: () => call("interactive",""),
+        openUrl: () => call("interactive",""),
+        searchBook: () => call("interactive",""),
+        androidId: () => "",
+        getCookie: () => "",
+        digestHex: (s, algorithm) => call("digest", toJSON([String(s), String(algorithm)])),
+        startBrowserAwait: () => call("interactive", ""),
+        webView: (html, url, script) => {
+          if (html || script) throw Error("Unsupported WebView arguments");
+          return call("webView", String(url));
+        },
+        hexDecodeToString: s => {
+          if (!/^(?:[0-9a-f]{2})*$/i.test(s)) throw Error("invalid hex");
+          return decodeURIComponent(String(s).replace(/../g, "%$&"));
+        },
+        getElement: k => collection(query("getElement", k)),
         log: noop, toast: noop, longToast: noop,
-        encodeURI: encodeURIComponent, encodeURIComponent,
-        get, put,
-        ajax: request, get: request, connect: request,
-        post: (url, body) => call("post", toJSON([String(url || ""), String(body ?? "")])),
-        getElements: (html, css) => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)})))),
+        encodeURI: (s, charset = "UTF-8") => call("encode", toJSON([String(s), charset])),
+        encodeURIComponent,
+        put,
+        get: (key, ...args) => args.length ? connect(key, args[0]) : /^https?:\/\//i.test(key) ? request(key) : get(key),
+        ajax: request, ajaxAll: urls => Array.from(urls, connect), connect,
+        post: (url, body, ...args) => {
+          const value = call("post", toJSON([String(url || ""), String(body ?? ""), !!args.length, args[0]]));
+          return args.length ? asResponse(value) : value;
+        },
+        getElements: (html, css) => {
+          if (css !== undefined)
+            return collection(JSON.parse(call("select", toJSON({html: String(html), css: String(css)}))));
+          // A class existence check on every row need not launch another
+          // worker. Resolve the full list only if the script reads its items.
+          if (queryRow?.classes && /^class\.[a-zA-Z_][\w-]*$/.test(html)) {
+            if (!queryRow.classes.includes(html.slice(6))) return asList([]);
+            const page = queryPage;
+            const rows = [];
+            let loaded = false;
+            const load = () => {
+              if (!loaded) {
+                const list = asList(query("getElements", html, page).map(el));
+                Object.defineProperties(rows, Object.getOwnPropertyDescriptors(list));
+                loaded = true;
+              }
+              return rows;
+            };
+            return new Proxy(rows, {
+              get(_, key) {
+                if (!loaded && key === "isEmpty") return () => false;
+                return load()[key];
+              },
+              ownKeys: () => Reflect.ownKeys(load()),
+              getOwnPropertyDescriptor: (_, k) => Object.getOwnPropertyDescriptor(load(), k),
+              set: (_, k, v) => Reflect.set(load(), k, v),
+              deleteProperty: (_, k) => Reflect.deleteProperty(load(), k),
+            });
+          }
+          const method = (script.includes(".attributes(") || /\.select\(\s*["']a["']\s*\)/.test(script)) ? "elementsWithLinks" : "getElements";
+          return asList(query(method, html).map(el));
+        },
         t2s: text => call("t2s", String(text ?? "")),
         s2t: text => call("s2t", String(text ?? "")),
         md5Encode: s => md5(String(s)), md5Encode16: s => md5(String(s)).slice(8, 24),
@@ -168,26 +465,34 @@ RUNTIME = r"""
         }),
       };
       const cookie = {
-        getCookie: () => "", setCookie: noop, removeCookie: noop,
+        getKey: () => "", getCookie: () => "", setCookie: noop, removeCookie: noop,
         setCookieWithExpires: noop, getHeader: () => "",
       };
 
+      function ArrayList() {
+        const values = asList([]);
+        Object.defineProperty(values, "add", {value(v) { this.push(v); return true; }});
+        return values;
+      }
       Object.assign(globalThis, env, {
-        result: input, source, src: env.src || input, java, cookie, cache: {get, put},
+        __bfData, __bfOrder, __bfFields, CryptoJS, __bfLegacy,
+        __bfLiteral: text=>call("literal", String(text)),
+        result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie, cache: {get, put},
         org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
-        Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}},
+        Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}, java: {util: {ArrayList}}},
         console: {log: noop, warn: noop, error: noop, info: noop},
       });
-      if (Array.isArray(input)) Object.defineProperty(input, "toArray", {value: () => input});
+      if (Array.isArray(input)) globalThis.result = host.rows ? collection(host.rows) : asList(input);
+      env.chapter.isVip = ()=>Boolean(env.chapter.vip);
+      env.book.getVariable = k=>get("book:"+k);
+      env.book.putVariable = (k,v)=>put("book:"+k,v);
       let value;
       try {
         value = (0,eval)(script);
       } catch (error) {
-        const message = String((error && error.message) || error);
-        const m = /^__HOST__(.*)$/.exec(message);
-        if (m) return toJSON({host: JSON.parse(m[1]), vars: vars});
-        throw error;
+        if (!pending) throw error;
       }
+      if (pending) return toJSON({host: pending});
       const out = toJSON([value ?? "", vars]);
       if (out.length > 1100000) throw Error("size");
       return out;

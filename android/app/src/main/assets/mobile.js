@@ -54,3 +54,168 @@
     document.querySelector("footer").textContent = "书源工坊 · 安卓版　仅用于有权访问的公开网页";
   });
 })();
+
+// NG exposes read-only snapshots. Start validation in NG after the first read.
+window.bookforgeNgReview = (selected, apply, error) => {
+  const body = document.getElementById("body");
+  const modal = body.closest("dialog");
+  const controller = new AbortController();
+  modal.addEventListener("close", () => controller.abort(), { once: true });
+  document.getElementById("title").textContent = "阅读 NG 同机核对";
+  body.innerHTML = `
+    <p>已选 <b id="ngSize"></b> 条。在这台手机上打开阅读 NG 的 Web 服务。工坊只读取两次本机书源列表，不会导入或改写 NG 书源。</p>
+    <div id="ngSettings" class="ngFields">
+      <label>Web 端口<input id="ngPort" type="number" min="1024" max="65535" value="1122" required></label>
+      <label>NG 超时（秒）<input id="ngSeconds" type="number" min="1" max="3600" value="180" required></label>
+    </div>
+    <p id="ngHint" role="status">请与 NG 设置保持一致。首次核对完成后再去 NG 检验。</p>
+    <details id="ngListBox" hidden><summary>本批匹配书源</summary><ol id="ngList"></ol></details>
+    <div class="ngFields" id="ngCounts" hidden>
+      <label>通过<input type="number" min="0" id="ngPassed" required></label>
+      <label>失败<input type="number" min="0" id="ngFailed" required></label>
+      <label>阻止<input type="number" min="0" id="ngBlocked" required></label>
+    </div>
+    <button class="primary" id="ngAction">核对手机书源</button>
+    <button class="outline" id="ngReset" hidden>重新开始</button>`;
+  body.append(error);
+  modal.scrollTop = 0;
+  const get = id => body.querySelector("#" + id);
+  get("ngSize").textContent = selected.length;
+  const action = get("ngAction"), hint = get("ngHint"), reset = get("ngReset");
+  const params = [get("ngPort"), get("ngSeconds")];
+  const counts = [get("ngPassed"), get("ngFailed"), get("ngBlocked")];
+  for (const input of [...params, ...counts]) {
+    input.oninput = () => { error.textContent = ""; };
+  }
+  let before = null, matched = [];
+  reset.onclick = () => {
+    before = null;
+    matched = [];
+    error.textContent = "";
+    hint.textContent = "重新读取本机书源后，请在 NG 中执行新一轮检验。";
+    action.textContent = "核对手机书源";
+    action.disabled = false;
+    reset.hidden = get("ngListBox").hidden = get("ngCounts").hidden = true;
+    params.forEach(input => input.disabled = false);
+    counts.forEach(input => input.value = "");
+  };
+  action.onclick = async () => {
+    error.textContent = "";
+    if (!(before ? counts : params).every(input => input.reportValidity())) return;
+    const request = {
+      port: params[0].valueAsNumber, seconds: params[1].valueAsNumber,
+      sources: selected.map(r => r.input),
+    };
+    if (before) {
+      request.before = before;
+      request.counts = counts.map(input => input.valueAsNumber);
+      if (request.counts.reduce((a, b) => a + b, 0) !== matched.length) {
+        error.textContent = "三个数字之和应等于本批匹配的 " + matched.length + " 条。";
+        return;
+      }
+    }
+    action.disabled = reset.disabled = true;
+    params.concat(counts).forEach(input => input.disabled = true);
+    action.textContent = "正在读取…";
+    try {
+      const data = await window.bookforgeRequest("ng-local", request, controller.signal);
+      if (controller.signal.aborted || !action.isConnected || !modal.open) return;
+      if (data.error) {
+        error.textContent = data.error;
+      } else if (!before) {
+        before = data.before;
+        matched = data.matched;
+        hint.textContent = "匹配 " + matched.length + " 条。请保持工坊打开，切到 NG 书源管理，仅对下列书源运行一次校验。建议并发 2。全部完成后，按 NG 完成页填写三项数量（没有请填 0）。";
+        const list = get("ngList");
+        list.replaceChildren();
+        for (const index of matched) {
+          const row = selected[index - 1], li = document.createElement("li");
+          li.value = index;
+          li.textContent = row.input.bookSourceName + " · " + row.url;
+          list.append(li);
+        }
+        reset.hidden = get("ngListBox").hidden = get("ngCounts").hidden = false;
+      } else {
+        before = null;
+        if (data.results.length) await apply(data, selected);
+        else hint.textContent = "没有本批确认通过的书源，原结果已保留。";
+        action.hidden = true;
+        reset.onclick = () => window.bookforgeNgReview(selected, apply, error);
+      }
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      error.textContent = e.message === "HTTP 413"
+        ? "所选书源超过 12 MiB，请缩小筛选范围。"
+        : "无法读取 NG，请检查 Web 服务和端口后重试。";
+    } finally {
+      if (action.isConnected && modal.open) {
+        action.disabled = reset.disabled = false;
+        action.textContent = before ? "核对并写回通过项" : "核对手机书源";
+        params.forEach(input => input.disabled = Boolean(before));
+        counts.forEach(input => input.disabled = false);
+      }
+    }
+  };
+};
+
+// This is a separate export. Never include source JSON, URLs, script text,
+// response data or raw exception messages in a shareable diagnosis.
+window.bookforgeDiagnostics = async (selected, all) => {
+  const index = new Map(all.map((row, i) => [row, i + 1]));
+  const stage = s => ["搜索", "发现", "详情", "目录", "正文"].includes(s) ? s : "其他";
+  const status = s => ["passed", "failed", "unsupported"].includes(s) ? s : "unknown";
+  const number = n => Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  const cause = error => {
+    const http = /\bHTTP ([1-5]\d\d)\b/.exec(error);
+    if (http) return "HTTP " + http[1];
+    for (const [pattern, reason] of [
+      [/超时/, "超时"],
+      [/证书|握手/, "证书或握手失败"],
+      [/fake-ip|虚拟组网/, "代理地址"],
+      [/内网|保留地址/, "非公开地址"],
+      [/域名解析/, "域名解析"],
+      [/人机验证|验证码/, "人机验证"],
+      [/订阅|登录|注册|账户/, "账号或订阅限制"],
+      [/超长|过长|超过.*上限|超过.*MB/, "超出大小或调用限制"],
+      [/系统 WebView|沙箱/, "系统脚本沙箱"],
+      [/WebView/, "页面渲染"],
+      [/数据转换|字符编码/, "数据格式"],
+      [/动态执行|受限系统|缺少接口|隔离脚本|脚本库/, "脚本接口"],
+      [/脚本字段|未匹配|未取到|为空|没有可读|列表匹配|缺失/, "未提取到字段"],
+      [/公开搜索|POST/, "表单限制"],
+      [/本机引擎/, "本机引擎"],
+      [/连接|请求失败/, "网络或本机服务"],
+    ]) if (pattern.test(error)) return reason;
+    return "其他";
+  };
+  const snapshot = selected.map(row => ({
+    位置: index.get(row),
+    书源指纹: String(row.input.bookSourceUrl),
+    直检时间: number(row.directAt),
+    状态: status(row.status),
+    超时后复测: !!row.firstTimeout,
+    请求尝试: number(row.requestCount),
+    耗时毫秒: number(row.durationMs),
+    超时秒数: number(row.options?.timeout),
+    已完成步骤: number(row.completedSteps),
+    原因: row.error ? cause(row.error) : undefined,
+    步骤: (row.steps || []).map(step => ({
+      入口: stage(step.mode),
+      阶段: stage(step.stage),
+      状态: step.error ? status(step.status) : "passed",
+      原因: step.error ? cause(step.error) : undefined,
+    })),
+  }));
+  const env = await window.bookforgeRequest("environment");
+  for (const item of snapshot) {
+    const bytes = new TextEncoder().encode(item.书源指纹);
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    item.书源指纹 = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,"0")).join("");
+  }
+  const report = {
+    format: "bookforge-diagnostics-1",
+    导出环境: { 工坊: env.app, 安卓API: env.apiLevel, WebView: env.webView, 沙箱支持: env.sandbox, 脚本引擎: env.scriptEngine },
+    直检结果: snapshot,
+  };
+  window.bookforgeSave("工坊排查报告-" + snapshot.length + ".json", JSON.stringify(report, null, 2));
+};

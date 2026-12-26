@@ -33,7 +33,8 @@ const states = {
   passed: "已通过",
   fixed: "已修复",
   failed: "未通过",
-  unsupported: "不支持",
+  timeout: "超时待复测",
+  unsupported: "未完成",
   running: "处理中",
   waiting: "排队中",
 };
@@ -118,7 +119,7 @@ $("help").onclick = () =>
     `
 <h3>1. 单独制作</h3><p>每行输入一个公开书目网址，每批最多 50 个。填写书名时会识别 GET 搜索表单，也可输入带 {{key}} 的搜索模板。制作只采集首章样本并分类。可导出草稿，或点「加入检验」把当前筛选范围内的制作结果加入待检列表。</p>
 <h3>2. 导入已有书源</h3><p>「书源检验」支持上传或粘贴阅读 3.0 JSON。可导入单个对象、数组或多个文件，内容完全相同的记录自动去重。上传后不会自动请求站点。任务完成后书源与结果保存在本机，请勿导入含密钥或登录凭据的文件。</p>
-<h3>3. 开始检验</h3><p>「仅预检规则」检查待检和不支持的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，单源超时 180 秒。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
+<h3>3. 开始检验</h3><p>「工坊直检」独立重查筛选范围内的所有书源，替换上次检验结果。它不需要阅读、回执或局域网地址。「仅预检规则」检查待检验和未完成的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，每次超时 180 秒。超时项默认以并发 2 复测一次。批量重检会保留客户端通过项，仍可在详情里单条重检。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
 <p>支持公开 GET、同站搜索 POST、CSS、XPath、常用 JSONPath、正则、变量与部分 JavaScript。脚本在独立进程内计算，不能直接联网或读取本地文件。需要安卓接口、登录或 WebView 的书源可点「阅读客户端复检」。</p>
 <h3>4. 修复与导出</h3><p>默认按原规则检验。开启自动修复时，在提取失败后尝试更换选择器，并在本次页面上复检。还可在详情里修改 JSON 后重新检验。「导出书源」仅包含当前筛选范围内已通过或已修复的书源。「导出报告」会记录当前范围内每项的状态、检验步骤和失败原因。请仅使用你信任的书源，网页抽检不能保证客户端可用或脚本安全。</p>`,
   );
@@ -199,7 +200,7 @@ $("aboutChecks").onclick = () =>
   <h3>详情、目录和正文</h3>
   <p>每个入口抽查首本书，详情可沿用列表书名。目录跳过无链接的卷标题，只读取首个可读章节。提取结果非空即通过，不要求 32 字或第二章。正文规则为空时，阅读使用章节链接，结果中会注明未请求正文。文件下载类只检查到下载链接。</p>
   <h3>结果范围</h3>
-  <p>检验页支持公开 GET、同站搜索 POST、HTML、XPath、JSONPath 和部分脚本计算。不检查实际播放、分页或自定义登录。依赖安卓接口、WebView 等环境时，可用「阅读客户端复检」对接手机校验。仅勾选部分项目时，通过只代表这些项目。每条记录的详情和报告保留本次设置及耗时。</p>`,
+  <p>检验页支持公开 GET、同站搜索 POST、HTML、XPath、JSONPath 和部分脚本计算。不检查实际播放、分页或自定义登录。使用「工坊直检」可跳过预检筛除，独立重查筛选范围内所有条目。它只检验原规则，不自动修复。仅勾选部分项目时，通过只代表这些项目。每条记录的详情和报告保留本次设置及耗时。</p>`,
   );
 function checkScope(options) {
   if (!options) return "";
@@ -274,10 +275,14 @@ function tagsOf(r) {
     if (r.tags)
       tags.unshift(
         ...r.tags.map((t) =>
-          t === "暂不支持" && r.status === "pending" ? "部分入口待复核" : t,
+          t === "暂不支持"
+            ? r.status === "pending" ? "部分入口待直检" : "可尝试工坊直检"
+            : t,
         ),
       );
     if (r.timeout) tags.push("⏳ 校验超时");
+    if (r.firstTimeout && ["passed", "fixed"].includes(r.status))
+      tags.unshift("复测通过");
     return [...new Set(tags)];
   }
   return choice(r)?.tags || [];
@@ -424,6 +429,7 @@ async function saveTask() {
     rows: structuredClone(rows),
     key: $(checking() ? "checkKey" : "key").value,
     options: checking() ? readSettings() : undefined,
+    retryTimeout: checking() && $("retryTimeout").checked,
     discoveryScope: checking() ? discoveryScope : null,
   };
   workspace().id = task.id;
@@ -479,6 +485,7 @@ $("entries").onclick = (e) => {
   if (next === "check") {
     discoveryScope = r.discoveryScope ?? null;
     restoreChecks(r.options);
+    $("retryTimeout").checked = r.retryTimeout ?? true;
   }
   if (next === "make") $("urls").value = r.rows.map((x) => x.url).join("\n");
   $(next === "check" ? "checkKey" : "key").value = r.key ?? r.rows[0].key ?? "";
@@ -659,17 +666,24 @@ function scopedRows() {
           .includes(term)),
   );
 }
+function rowState(r) {
+  return r.input && r.status === "failed" && r.timeout ? "timeout" : r.status;
+}
 function visible() {
-  return scopedRows().filter((r) => filter === "all" || r.status === filter);
+  return scopedRows().filter((r) => filter === "all" || rowState(r) === filter);
 }
 function exportable() {
   return visible().filter((r) =>
     checking() ? ["passed", "fixed"].includes(r.status) : r.source,
   );
 }
+function hasIssue(row) {
+  return row.status === "failed" || row.status === "unsupported";
+}
 function toCheck(list) {
   const pending = list.filter((r) => r.status === "pending");
-  return pending.length ? pending : list;
+  // A generic web recheck should not erase a successful native receipt.
+  return pending.length ? pending : list.filter((r) => !(r.deviceAt && r.status === "passed"));
 }
 function updateCategories() {
   const previous = $("category").value;
@@ -726,6 +740,10 @@ function summary(r) {
       .map((x) => x.mode);
     return "待联网 · " + good.join("、") + (r.error ? "　" + r.error : "");
   }
+  if (r.direct && r.status === "unsupported")
+    return "直检未完成 · 已完成 " + r.completedSteps + " 步 · " + r.error;
+  if (r.status === "unsupported" && !r.deviceAt)
+    return (r.preflight ? "预检未能判断，未访问站点" : "工坊未能完成检验") + " · " + r.error;
   if (r.error) return r.error;
   if (r.branches)
     return (
@@ -754,7 +772,9 @@ function render() {
   const stats = check
     ? ["all", "pending", "passed", "fixed", "failed", "unsupported"]
     : ["all", "made", "failed"];
-  const match = (s) => scope.filter((r) => s === "all" || r.status === s);
+  if (check && (filter === "timeout" || scope.some((r) => rowState(r) === "timeout")))
+    stats.push("timeout");
+  const match = (s) => scope.filter((r) => s === "all" || rowState(r) === s);
   $("filters").innerHTML = stats
     .map(
       (s) =>
@@ -765,11 +785,20 @@ function render() {
     good = exportable().length;
   $("send").disabled = $("export").disabled = busy || !good;
   $("native").disabled = busy || importing;
+  $("directCheck").disabled = busy || importing || !check || !current.length;
+  $("directCheck").textContent = "工坊直检" + (check && current.length ? " (" + current.length + ")" : "");
+  const issues = check ? current.filter(hasIssue).length : 0;
+  $("retryIssues").hidden = !issues;
+  $("retryIssues").disabled = busy || importing || !issues;
+  $("retryIssues").textContent = "仅复测异常 (" + issues + ")";
+  const diagnostics = window.bookforgeDiagnostics && check && current.some(r => r.direct);
+  $("diagnosticPanel").hidden = !diagnostics;
+  $("diagnostic").disabled = busy || importing || !diagnostics;
   $("preflight").disabled =
     busy ||
     importing ||
     !current.some((r) => r.status === "pending" || r.status === "unsupported");
-  const nDevice = check ? current.filter(needsDevice).length : 0;
+  const nDevice = check ? current.filter(r => !r.direct && needsDevice(r)).length : 0;
   $("native").textContent =
     "阅读客户端复检" + (nDevice ? " (" + nDevice + ")" : "");
   $("report").hidden = !check;
@@ -786,10 +815,12 @@ function render() {
     $("onlyDiscovery").textContent = discoveryScope ? "恢复全部" : "仅检验发现";
   }
   $("emptyQueue").disabled = busy || importing || !rows.length;
-  $("checkStart").disabled = busy || importing || !current.length;
   const todo = toCheck(current);
+  $("checkStart").disabled = busy || importing || !todo.length;
   const label =
-    todo.length && todo[0].status !== "pending" ? "重新检验" : "开始检验";
+    check && current.length && !todo.length
+      ? "客户端已通过"
+      : todo.length && todo[0].status !== "pending" ? "重新检验" : "开始检验";
   $("checkStart").innerHTML =
     icon("check") +
     (busy ? "检验中…" : label + (todo.length ? " (" + todo.length + ")" : ""));
@@ -797,7 +828,7 @@ function render() {
   if (progress) {
     const { done, total, stopped } = progress;
     $("progress").innerHTML =
-      `<span>${check ? "检验" : "制作"}进度　${done} / ${total}</span><button id="stop" ${stopped ? "disabled" : ""}>${stopped ? "正在停止" : "停止"}</button><progress value="${done}" max="${total}"></progress>`;
+      `<span>${progress.retrying ? "超时复测" : check ? "检验" : "制作"}进度　${done} / ${total}</span><button id="stop" ${stopped ? "disabled" : ""}>${stopped ? "正在停止" : "停止"}</button><progress value="${done}" max="${total}"></progress>`;
     $("stop").onclick = () => {
       progress.stopped = true;
       progress.controller.abort();
@@ -819,9 +850,9 @@ function render() {
             ? check
               ? "检验中"
               : "制作中"
-            : states[r.status];
+            : states[rowState(r)];
         const tags = tagsOf(r);
-        return `<button data-index="${rows.indexOf(r)}" class="row" ${busy || importing ? "disabled" : ""}>${icon("book")}<div><b>${safe(title)}</b>${chips(tags.slice(0, 5))}<p>${safe(summary(r))}</p></div><span class="badge ${r.status}">${badge}</span>${icon("next")}</button>`;
+        return `<button data-index="${rows.indexOf(r)}" class="row" ${busy || importing ? "disabled" : ""}>${icon("book")}<div><b>${safe(title)}</b>${chips(tags.slice(0, 5))}<p>${safe(summary(r))}</p></div><span class="badge ${rowState(r)}">${badge}</span>${icon("next")}</button>`;
       })
       .join("") ||
     `<div class="empty"><img src="/static/book.svg" alt=""><strong>${rows.length ? "暂无此类结果" : check ? "等待添加书源" : "等待制作书源"}</strong><p>${rows.length ? "切换筛选查看其他结果" : check ? "从制作结果添加，或导入已有的 JSON 书源" : "添加网站并开始制作，制作结果将在这里显示"}</p></div>`;
@@ -837,7 +868,7 @@ function stepsHTML(r) {
     (r.steps || [])
       .map(
         (s) =>
-          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "不支持" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
+          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "未完成" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
       )
       .join("") || (r.error ? `<p>${safe(r.error)}</p>` : "")
   );
@@ -871,10 +902,16 @@ $("list").onclick = (e) => {
   }
   dialog(
     "检验详情",
-    `<p>${safe(r.input.bookSourceName || r.url)} · ${states[r.status]}</p><small>${safe(r.url)}</small>
+    `<p>${safe(r.input.bookSourceName || r.url)} · ${states[rowState(r)]}</p><small>${safe(r.url)}</small>
      ${chips(tagsOf(r))}
      ${r.deviceAt ? "<p>阅读客户端回执 · " + safe(new Date(r.deviceAt).toLocaleString("zh-CN")) + "<br>按手机端设置执行，重新检验将使用网页端。</p>" : ""}
+     ${r.firstTimeout ? "<p>首轮超时，已复测一次。以下为复测结果。<br>首轮记录　" + safe(r.firstTimeout.error || "请求超时") + "</p>" : ""}
+     ${r.timeout ? "<p>当前网络或设备未在时限内完成检验。可单条重试。</p>" : ""}
      ${technicalSummary(r)}
+     ${r.direct ? "<p>工坊直检 · 已完成 " + Number(r.completedSteps || 0) + " 步" +
+       (Number.isInteger(r.requestCount) ? " · 请求尝试 " + r.requestCount + " 次" : "") +
+       "。仅使用本次结果。</p>" : ""}
+     ${r.status === "unsupported" && !r.deviceAt && !r.direct ? "<p>可使用「工坊直检」逐步检查这条规则，查看实际完成的步骤和停止原因。</p>" : ""}
      ${r.preflight ? "<p>规则预检已结束，未请求目标站点。</p>" : ""}
      ${r.options ? `<p>校验项目　${safe(checkScope(r.options))}<br>单源超时　${r.options.timeout} 秒${r.durationMs != null ? "　·　耗时 " + r.durationMs + " ms" : ""}${r.key ? "<br>搜索词　" + safe(r.key) : ""}</p>` : ""}
      ${r.status === "fixed" ? "<p>新规则已按所有选定入口复检。</p>" : ""}
@@ -885,8 +922,9 @@ $("list").onclick = (e) => {
       <p class="inputError"></p>
       <button id="applyEdit" class="outline">保存为待检</button>
      </details>
-     <button id="recheck" class="primary">${r.status === "pending" ? "检验此书源" : "重新检验"}</button>
-     ${r.status === "failed" ? '<button id="repairOne" class="outline">修复并复检</button>' : ""}`,
+     <button id="recheck" class="primary">${r.direct ? "重新直检" : r.status === "pending" ? "检验此书源" : "重新检验"}</button>
+     ${!r.direct ? '<button id="directOne" class="outline">工坊直检此条</button>' : ""}
+     ${rowState(r) === "failed" ? '<button id="repairOne" class="outline">修复并复检</button>' : ""}`,
   );
   const saveEdit = () => {
     if ($("edited").value === $("edited").defaultValue) return true;
@@ -918,13 +956,14 @@ $("list").onclick = (e) => {
       render();
     }
   };
-  const checkOne = (repair) => {
+  const checkOne = (repair, direct = false) => {
     if (saveEdit()) {
       $("close").click();
-      batch([r], repair);
+      batch([r], repair, [], false, direct);
     }
   };
-  $("recheck").onclick = () => checkOne($("repair").checked);
+  $("recheck").onclick = () => checkOne(!r.direct && $("repair").checked, !!r.direct);
+  if ($("directOne")) $("directOne").onclick = () => checkOne(false, true);
   if ($("repairOne")) $("repairOne").onclick = () => checkOne(true);
 };
 
@@ -943,9 +982,11 @@ function lock() {
     "fromMake",
     "checkKey",
     "repair",
+    "retryTimeout",
     "lookup",
     "emptyQueue",
     "checkStart",
+    "directCheck",
     "send",
     "export",
   ])
@@ -965,12 +1006,15 @@ const fields = {
     "chapterUrl",
     "preUpdateJs",
     "isVolume",
+    "isVip",
     "formatJs",
+    "nextTocUrl",
   ],
   ruleContent: [
     "content",
     "replaceRegex",
     "webJs",
+    "nextContentUrl",
     "sourceRegex",
     "imageDecode",
   ],
@@ -978,7 +1022,7 @@ const fields = {
 function needsDevice(r) {
   return (
     r.status === "unsupported" ||
-    r.branches?.some((b) => b.status === "unsupported")
+    !!r.branches?.some((b) => b.status === "unsupported")
   );
 }
 function technicalSummary(r) {
@@ -1003,37 +1047,109 @@ async function digestSource(input) {
   ).join("");
 }
 $("native").onclick = () => {
-  const targets = visible().filter(needsDevice);
+  const scope = visible().filter((r) => ["pending", "unsupported", "failed"].includes(r.status));
+  const targets = scope.filter(needsDevice);
+  const pending = scope.filter(r => !needsDevice(r) && r.status === "pending");
+  const failed = scope.filter(r => !needsDevice(r) && r.status === "failed");
+  const native = Boolean(window.bookforgeRequest);
+  const direct = native || ["localhost", "127.0.0.1"].includes(location.hostname);
   const partial = targets.filter((r) => r.status === "pending").length;
   dialog(
     "阅读客户端复检",
     `
   <p>当前范围有 <b>${targets.length}</b> 个书源需要阅读客户端。${partial ? "其中 " + partial + " 个仍可在网页端检验部分入口。" : ""}手机可以执行网页端无法处理的安卓接口或 WebView 规则。请先确认书源可信。</p>
+  ${pending.length ? `<label><input type="checkbox" id="includePending" ${targets.length ? "" : "checked disabled"}> 包含待联网书源（${pending.length}）</label>` : ""}
+  ${failed.length ? `<label><input type="checkbox" id="includeFailed" ${targets.length || pending.length ? "" : "checked disabled"}> 包含未通过和超时书源（${failed.length}）</label>` : ""}
+  ${native && window.bookforgeNgReview ? `<button class="primary" id="connectNg">阅读 NG 同机核对</button>` : ""}
+  ${direct ? `<h3>${native ? "原版阅读直连" : "Web 直连（需客户端支持跨域）"}</h3>
+  ${native ? "" : "<p>新版阅读限制浏览器跨域访问，建议使用下方的 MCP 工具。</p>"}
+  <p>手机须已保存同一版本书源，并开启阅读 Web 服务。先核对，再开始。有效结果自动写回工坊，未匹配项保持原状。校验将更新手机上的校验状态和耗时。</p>
+  <button id="connectDevice" class="primary">直连阅读</button>
+  ` : ""}
   <h3>1. 导出待复检书源</h3>
   <p>将文件保存在本机。请在阅读中确认同一版本的书源已保存。批量导入前请备份，避免覆盖已有规则。</p>
-  <button class="outline" id="deviceExport" ${targets.length ? "" : "disabled"}>导出待复检 JSON（${targets.length}）</button>
-  <h3>2. 在本机连接阅读</h3>
-  <p>下载并在本地浏览器打开复检页，选择上面的 JSON。手机开启阅读 Web 服务后，在本地复检页填写地址和令牌。复检使用手机上的校验设置。</p>
-  <a class="deviceFile" href="/static/legado-device.html" download="阅读客户端复检.html">下载本地复检页</a>
-  <p>需要支持书源校验接口的 LegadoTeam 版本。令牌只填在下载后的本地复检页。旧版阅读可直接在书源管理中手动校验。</p>
+  <button class="outline" id="deviceExport"></button>
+  <h3>2. 按阅读版本选择工具</h3>
+  <details><summary>阅读 NG · 使用 Web 服务核对</summary>
+  <p>在同一可信局域网的电脑上用工坊下载复检工具。运行 <code>python3 -I legado-mcp.py --ng</code>，填写待复检文件和 NG 的 Web 根地址。先读取书源，再按提示在 NG 书源管理中手动校验。建议并发 2。</p>
+  <p>工具在本机核对校验前后的规则、耗时和完成页计数，只回写明确通过的记录。NG 的调试接口不能提供原版批量校验回执。</p>
+  ${native ? "" : '<a class="deviceFile" href="/static/legado-mcp.py" download="legado-mcp.py">下载 NG 复检工具（Python 3）</a>'}</details>
+  <h4>支持批量校验的阅读 MCP</h4>
+  ${native ? "<p>可以直接使用上方的同机连接，或在电脑上打开工坊，下载 MCP 工具复检。</p>" : `
+  <p>手机开启阅读「MCP 服务」，长按复制地址。在同一可信局域网的电脑下载工具，在下载目录运行 <code>python3 -I legado-mcp.py</code>（Windows 用 <code>py -3 -I legado-mcp.py</code>）。依次输入待复检文件路径、MCP 地址和当前访问令牌。只在本机终端输入令牌。</p>
+  <a class="deviceFile" href="/static/legado-mcp.py" download="legado-mcp.py">下载 MCP 复检工具（Python 3）</a>
+  <p>复检使用手机的校验设置。回执保存在工具所在目录。</p>`}
+  <details><summary>兼容跨域请求的阅读版本</summary>
+  <p>可下载本地复检页，选择待复检 JSON 并填写 Web 服务地址和令牌。新版阅读可能拒绝网页连接。</p>
+  <a class="deviceFile" href="/static/legado-device.html" download="阅读客户端复检.html">下载本地复检页</a></details>
   <h3>3. 导入复检回执</h3>
-  <p>回执只更新列表中内容完全匹配、仍需复检的书源。请只使用自己从本地复检页导出的回执，文件内容指纹用于匹配书源，无法验证回执的来源。</p>
+  <p>回执仅更新当前筛选和勾选范围内、内容完全匹配的待复核、待联网或未通过书源。已通过和已修复项保持原状。请只使用自己生成的回执，内容指纹无法验证回执的来源。</p>
   <input id="deviceReceipt" type="file" accept=".json" hidden>
   <button class="primary" id="readDevice">选择复检回执</button><p id="deviceError" class="inputError"></p>`,
   );
-  $("deviceExport").onclick = () =>
-    saveJson(
-      targets.map((r) => r.input),
-      "阅读待复检-" + targets.length + ".json",
-    );
+  const includePending = $("includePending");
+  const includeFailed = $("includeFailed");
+  const selection = () => scope.filter((r) => needsDevice(r) ||
+    (includePending?.checked && r.status === "pending") ||
+    (includeFailed?.checked && r.status === "failed"));
+  function updateSelection() {
+    const count = selection().length;
+    $("deviceExport").textContent = "导出待复检 JSON（" + count + "）";
+    if ($("connectNg")) $("connectNg").disabled = !count;
+    if (direct) $("connectDevice").disabled = !count;
+    $("deviceExport").disabled = $("readDevice").disabled = !count;
+    $("deviceError").textContent = count ? "" : "当前范围没有待复检书源，请调整筛选。";
+  }
+  if (includePending) includePending.onchange = updateSelection;
+  if (includeFailed) includeFailed.onchange = updateSelection;
+  updateSelection();
+  $("deviceExport").onclick = () => {
+    const inputs = selection().map((r) => r.input);
+    saveJson(inputs, "阅读待复检-" + inputs.length + ".json");
+  };
   $("readDevice").onclick = () => $("deviceReceipt").click();
+  const workspaceRows = rows;
+  const error = $("deviceError");
+  if ($("connectNg")) $("connectNg").onclick = () => {
+    const selected = selection();
+    if (!selected.length || rows !== workspaceRows || busy) return;
+    window.bookforgeNgReview(selected, applyReceipt, error);
+  };
+  if (direct) $("connectDevice").onclick = () => {
+    const selected = selection();
+    if (!selected.length || rows !== workspaceRows || busy) return;
+    const frame = document.createElement("iframe");
+    frame.id = "deviceFrame";
+    frame.title = "直连阅读";
+    frame.onload = () => {
+      if (!frame.contentWindow?.attachDeviceCheck) {
+        error.textContent = "无法加载直连页面，请关闭后使用本地复检页。";
+        return;
+      }
+      frame.contentWindow.attachDeviceCheck({
+        sources: selected.map(r => r.input),
+        key: $("checkKey").value.trim(),
+        native: window.bookforgeRequest,
+        apply: payload => applyReceipt(payload, selected),
+      });
+    };
+    frame.src = "/static/legado-device.html";
+    $("body").replaceChildren(frame, error);
+    document.querySelector("dialog").addEventListener("close", () => frame.remove(), {once:true});
+  };
   $("deviceReceipt").onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    const workspaceRows = rows,
-      error = $("deviceError");
+    const file = e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    const selected = selection();
     try {
-      const payload = JSON.parse(await f.text());
+      await applyReceipt(JSON.parse(await file.text()), selected);
+    } catch {
+      error.textContent = "回执 JSON 格式错误";
+    }
+  };
+  async function applyReceipt(payload, selected) {
+    try {
       const map = {
         PASSED: "passed",
         FAILED: "failed",
@@ -1043,7 +1159,7 @@ $("native").onclick = () => {
         payload.format !== "bookforge-legado-1" ||
         !Array.isArray(payload.results)
       )
-        throw Error("请选择本地复检页导出的回执。");
+        throw Error("请选择 MCP 工具或本地复检页生成的回执。");
       const verified = new Map();
       for (const item of payload.results) {
         if (
@@ -1060,13 +1176,14 @@ $("native").onclick = () => {
         verified.set(item.id, item);
       }
       const pairs = [];
-      for (const r of workspaceRows.filter(needsDevice)) {
+      for (const r of selected) {
+        if (!["pending", "unsupported", "failed"].includes(r.status)) continue;
         const receipt = verified.get(await digestSource(r.input));
         if (receipt && receipt.checkedAt > (r.deviceAt || 0))
           pairs.push([r, receipt]);
       }
       if (!pairs.length)
-        throw Error("未匹配到待复检书源，请确认当前列表、书源版本和回执时间。");
+        throw Error("未匹配到待复检书源，请核对筛选范围、待联网选项、书源版本和回执时间。");
       if (
         !checking() ||
         busy ||
@@ -1112,7 +1229,7 @@ $("native").onclick = () => {
   };
 };
 
-function requestFor(r, repair, rules) {
+function requestFor(r, repair, rules, independent = false) {
   if (!checking()) return { url: r.url, key: r.key, repair, rules };
   const source = {};
   for (const k of [
@@ -1123,6 +1240,23 @@ function requestFor(r, repair, rules) {
     "exploreUrl",
   ])
     source[k] = r.input[k];
+  // Do not upload a library the engine will reject, or execute a truncated copy.
+  const lib = typeof r.input.jsLib === "string" ? r.input.jsLib.trim() : r.input.jsLib;
+  if (typeof lib === "string" && (
+    lib.length > 600000 || [...lib].length > 300000 ||
+    new TextEncoder().encode(JSON.stringify(lib)).length > 768 * 1024
+  ))
+    source.jsLibTooLong = true;
+  else if (lib) source.jsLib = lib;
+  // Rule comments may contain private data. Only send locally referenced
+  // helpers to the packaged Android engine. Never send them to the web API.
+  if (independent && window.bookforgeRequest) {
+    source.bookSourceName = r.input.bookSourceName;
+    const helper = r.input.bookSourceComment;
+    if (typeof helper === "string" && helper.length <= 12000 &&
+        /eval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)/.test(JSON.stringify(r.input)))
+      source.bookSourceComment = helper;
+  }
   if (r.input.header) {
     try {
       const raw =
@@ -1169,7 +1303,7 @@ function requestFor(r, repair, rules) {
     source,
     key: $("checkKey").value.trim(),
     repair,
-    options: readSettings(),
+    options: { ...readSettings(), independent },
   };
 }
 async function post(endpoint, value) {
@@ -1243,7 +1377,27 @@ function finish(r, data) {
   }
   progress.done++;
 }
-async function batch(items, repair, rules = [], preview = false) {
+// Both Flask and the Android bridge enforce the same UTF-8 payload limit.
+function* preflightGroups(items, repair, rules) {
+  const encoder = new TextEncoder();
+  let group = [], payload = [], bytes = 2;
+  for (const row of items) {
+    const request = requestFor(row, repair, rules);
+    const size = encoder.encode(JSON.stringify(request)).length;
+    if (group.length && (group.length === 40 || bytes + 1 + size > 1024 * 1024)) {
+      yield { group, payload };
+      group = [];
+      payload = [];
+      bytes = 2;
+    }
+    bytes += size + (group.length ? 1 : 0);
+    group.push(row);
+    payload.push(request);
+  }
+  if (group.length) yield { group, payload };
+}
+
+async function batch(items, repair, rules = [], preview = false, direct = false) {
   if (!items.length || busy || importing) return;
   if (checking() && !$("checkTimeout").reportValidity()) return;
   busy = true;
@@ -1267,14 +1421,14 @@ async function batch(items, repair, rules = [], preview = false) {
   if (innerWidth <= 760)
     document.querySelector(".output").scrollIntoView({ behavior: "smooth" });
   // Batch structural errors locally on the server before issuing any site requests.
-  if (checking() && (preview || items.length > 8)) {
+  if (!direct && checking() && (preview || items.length > 8)) {
     queue.length = 0;
-    for (let i = 0; i < items.length && !progress.stopped; i += 40) {
-      const group = items.slice(i, i + 40);
+    for (const { group, payload } of preflightGroups(items, repair, rules)) {
+      if (progress.stopped) break;
       try {
         const checks = await post(
           preview ? "preflight?explain=1" : "preflight",
-          group.map((r) => requestFor(r, repair, rules)),
+          payload,
         );
         if (progress.stopped) break;
         checks.forEach((result, index) =>
@@ -1296,36 +1450,68 @@ async function batch(items, repair, rules = [], preview = false) {
       }
     }
   }
+  const retry = checking() && !preview && $("retryTimeout").checked;
+  const timedOut = new Map();
   async function worker() {
     while (queue.length && !progress.stopped) {
       const r = queue.shift();
       r.status = "running";
       render();
+      let data;
       try {
-        const data = await post(
+        data = await post(
           checking() ? "check" : "make",
-          requestFor(r, repair, rules),
+          requestFor(r, repair, rules, direct),
         );
-        if (!progress.stopped) finish(r, data);
       } catch (e) {
         if (progress.stopped) return;
         const timeout = e.name === "TimeoutError";
-        finish(r, {
+        data = {
           status: "failed",
           timeout,
           steps: [],
           rules: [],
           error: timeout
             ? "请求超时，请稍后重试"
+            : e.message === "规则处理失败"
+              ? "本机引擎无法完成该条检验"
             : e.message === "HTTP 413"
               ? "单个书源的检验字段超过 1 MB"
               : "请求失败，请检查格式或服务状态",
-        });
+        };
       }
+      if (progress.stopped) return;
+      if (direct) {
+        data.direct = true;
+        data.directAt = Date.now();
+        data.completedSteps ??= 0;
+      }
+      if (progress.retrying) {
+        data.firstTimeout = timedOut.get(r);
+      } else if (retry && data.status === "failed" && data.timeout === true) {
+        const { error, durationMs, mode } = data;
+        timedOut.set(r, { error, durationMs, mode });
+      }
+      finish(r, data);
       render();
     }
   }
   await Promise.all([worker(), worker(), worker()]);
+  if (!progress.stopped && timedOut.size) {
+    Object.assign(progress, { retrying: true, total: timedOut.size, done: 0 });
+    for (const r of timedOut.keys()) {
+      // Cancellation during the second pass restores the completed first result.
+      previous.set(r, r.status);
+      queue.push(r);
+    }
+    await Promise.all([worker(), worker()]);
+    if (!progress.stopped) {
+      const recovered = Array.from(timedOut.keys()).filter((r) =>
+        ["passed", "fixed"].includes(r.status),
+      ).length;
+      toast("复测 " + timedOut.size + " 条超时书源，其中 " + recovered + " 条通过");
+    }
+  }
   if (progress.stopped) {
     for (const r of items)
       if (["waiting", "running"].includes(r.status)) r.status = previous.get(r);
@@ -1333,6 +1519,11 @@ async function batch(items, repair, rules = [], preview = false) {
       rows = workspace().rows = rows.filter((r) => r.status);
     }
     toast("已停止，保留已完成的结果");
+  }
+  if (direct && !progress.stopped) {
+    const count = (state) => items.filter((r) => r.status === state).length;
+    toast("工坊直检共 " + items.length + " 条，通过 " + count("passed") +
+      " 条，未通过 " + count("failed") + " 条，未完成 " + count("unsupported") + " 条");
   }
   if (preview && !progress.stopped) {
     toast(
@@ -1372,6 +1563,20 @@ $("preflight").onclick = () =>
     [],
     true,
   );
+$("directCheck").onclick = () => batch(visible(), false, [], false, true);
+$("retryIssues").onclick = () => batch(visible().filter(hasIssue), false, [], false, true);
+$("diagnostic").onclick = async () => {
+  const selected = visible().filter(r => r.direct);
+  if (!selected.length || busy || importing || !window.bookforgeDiagnostics) return;
+  $("diagnostic").disabled = true;
+  try {
+    await window.bookforgeDiagnostics(selected, rows);
+  } catch {
+    toast("排查报告生成失败，可从检验结果导出普通报告");
+  } finally {
+    render();
+  }
+};
 $("checkStart").onclick = () => batch(toCheck(visible()), $("repair").checked);
 $("export").onclick = () => {
   const sources = exportable().map(outputSource);
@@ -1389,9 +1594,15 @@ $("report").onclick = () => {
     书源名: r.input.bookSourceName,
     网址: r.url,
     来源: r.origin,
-    状态: states[r.status],
+    状态: r.direct && r.status === "unsupported" ? "直检未完成" : states[rowState(r)],
+    首轮超时记录: r.firstTimeout,
+    复测后通过: r.firstTimeout ? ["passed", "fixed"].includes(r.status) : undefined,
     仅规则预检: r.preflight,
-    需要客户端复核: Boolean(needsDevice(r)),
+    检验方式: r.direct ? "工坊直检" : r.deviceAt ? "客户端回执" : r.preflight ? "预检" : "常规检验",
+    直检时间: r.direct ? r.directAt : undefined,
+    已完成步骤: r.completedSteps,
+    请求次数: r.requestCount,
+    需要客户端复核: r.direct ? undefined : Boolean(needsDevice(r)),
     检验模式: r.mode,
     校验项目: r.deviceAt ? "以手机端设置为准" : checkScope(r.options),
     客户端检验时间: r.deviceAt,

@@ -34,6 +34,49 @@ class BatchTest(unittest.TestCase):
     def job(self, task, run_id="101", **kwargs):
         return batch.run({"task": task, **kwargs}, run_id, self.root)
 
+    def test_only_retry_timeout_once_after_first_pass(self):
+        items = [dict(self.draft, bookSourceName=name) for name in "甲乙丙丁"]
+        batch.write_json(self.inputs / "four.json", items)
+        attempts = []
+
+        def simulate(entry, *args):
+            name = entry["bookSourceName"]
+            attempts.append(name)
+            if name == "丙":
+                return {"status": "failed", "error": "not found"}, entry
+            if name == "丁" or name == "甲" and attempts.count(name) == 2:
+                return {"status": "passed"}, entry
+            return {
+                "status": "failed",
+                "timeout": True,
+                "error": "timeout",
+                "durationMs": 7000,
+            }, entry
+
+        with patch("batch.process", side_effect=simulate):
+            summary = self.job(batch.CHECK, source="four.json")
+        self.assertCountEqual(attempts[:4], list("甲乙丙丁"))
+        self.assertCountEqual(attempts[4:], list("甲乙"))
+        self.assertEqual(summary["stats"], {"通过": 2, "超时待复测": 1, "未通过": 1})
+        self.assertEqual(summary["recovered"], 1)
+        self.assertEqual(batch.read_json(self.out, "timeout.json"), [items[1]])
+        self.assertEqual(batch.read_json(self.out, "failed.json"), [items[2]])
+        self.assertEqual(batch.read_json(self.out, "passed.json"), [items[0], items[3]])
+        rows = batch.read_json(self.out, "report.json")
+        self.assertEqual(rows[0]["详情"]["firstTimeout"]["durationMs"], 7000)
+        self.assertNotIn("firstTimeout", rows[2]["详情"])
+
+    def test_timeout_retry_can_be_disabled(self):
+        batch.write_json(self.inputs / "single.json", [self.draft])
+        with patch(
+            "batch.process",
+            return_value=({"status": "failed", "timeout": True}, self.draft),
+        ) as work:
+            result = self.job(batch.REPAIR, source="single.json", retry_timeout="false")
+        work.assert_called_once()
+        self.assertEqual(result["stats"], {"超时待复测": 1})
+        self.assertIsNone(result["next_file"])
+
     def test_make_then_check(self):
         (self.inputs / "网站.txt").write_text(
             f"\ufeff{HOME}\n{HOME}\n", encoding="utf-8"
@@ -79,7 +122,7 @@ class BatchTest(unittest.TestCase):
         with patch("verification.Reader") as reader:
             result = self.job(batch.PREFLIGHT, source="sample.json", selection="2-100")
             reader.assert_not_called()
-        self.assertEqual(result["stats"], {"待联网": 1, "不支持": 1})
+        self.assertEqual(result["stats"], {"待联网": 1, "待复核": 1})
         self.assertEqual(batch.read_json(self.out, "device.json"), [unsupported])
         self.assertEqual(batch.read_json(self.out, "pending.json"), [self.draft])
         self.assertEqual(batch.read_json(self.out, "report.json")[0]["序号"], 2)
