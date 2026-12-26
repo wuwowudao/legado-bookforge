@@ -8,6 +8,7 @@ from opencc import OpenCC
 
 from mobile_engine import dispatch
 from requests_legacy import loose_object
+from rule_codec import transform
 from rule_context import Session, calculate, current
 from java import jclass
 supported = jclass("androidx.javascriptengine.JavaScriptSandbox")
@@ -25,6 +26,9 @@ def read_page(url):
 def run(action, **data):
     return json.loads(dispatch(action, json.dumps(data)))
 
+codec = ["0123456789abcdef", "AES/CBC/PKCS7Padding", "0123456789abcdef"]
+encoded = transform(json.dumps(["encode", "春天", *codec]))
+assert transform(json.dumps(["decode", encoded, *codec])) == "春天"
 assert loose_object("{name: '春',}")["name"] == "春"
 assert evaluate(pages[home], parse("//a/text()")) == ["春天"]
 chapters = evaluate(pages[home + "novel/1"], parse('//div[@class="chapters"]/a'))
@@ -42,6 +46,8 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     assert source["bookSourceGroup"]
     opts = {"search": False}
     assert run("check", source=source, options=opts)["status"] == "passed"
+    direct = run("check", source=source, options={**opts, "independent": True})
+    assert direct.get("direct") and direct["status"] == "passed" and direct["completedSteps"] == 4, direct
     source["ruleContent"]["content"] = "@css:#missing@text"
     assert run("check", source=source, options=opts)["status"] == "failed"
     repaired = run("check", source=source, options=opts, repair=True)
@@ -52,5 +58,6 @@ if supported.isSupported():
     token = current.set(Session(home, "", False))
     try:
         assert calculate("result.trim()", "  春  ") == "春"
+        assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
     finally:
         current.reset(token)

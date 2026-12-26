@@ -2,6 +2,14 @@
 
 **[下载已签名的 APK](https://github.com/wuwowudao/legado-bookforge/releases/latest)** · [构建记录](https://github.com/wuwowudao/legado-bookforge/actions/workflows/android.yml) · [反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new?template=problem.yml)
 
+### 在工坊内直接检验
+
+进入「书源检验」并导入原始书源 JSON。选择检验项目和筛选范围后，点「工坊直检」。按钮里的数字包括所有分页。原有结果会被本次检验替换，无需开启其他应用或配置端口。若要保留旧报告，请先导出。
+
+直检按选定入口依次检查，后续步骤的规则错误不会阻止前面的步骤。点单条详情可查看已完成的步骤、请求尝试次数与停止原因。网站拒绝访问、当前网络超时和规则不匹配会分别记录。需要登录、设备注册、人机验证或任意网页代码的步骤会停止，未完成项不会进入通过书源。链接类、文件类及只勾选部分项目时，以报告列出的实际检查范围为准。
+
+### 安装要求
+
 支持 Android 8.0 及以上、64 位 ARM 或 x86_64 系统。请使用更新的 Android System WebView。安装包内含界面、Python 规则引擎和分类索引，不需要电脑、云端服务器或 GitHub 账号。
 
 ## 使用

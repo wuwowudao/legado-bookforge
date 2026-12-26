@@ -34,7 +34,7 @@ const states = {
   fixed: "已修复",
   failed: "未通过",
   timeout: "超时待复测",
-  unsupported: "待复核",
+  unsupported: "未完成",
   running: "处理中",
   waiting: "排队中",
 };
@@ -119,7 +119,7 @@ $("help").onclick = () =>
     `
 <h3>1. 单独制作</h3><p>每行输入一个公开书目网址，每批最多 50 个。填写书名时会识别 GET 搜索表单，也可输入带 {{key}} 的搜索模板。制作只采集首章样本并分类。可导出草稿，或点「加入检验」把当前筛选范围内的制作结果加入待检列表。</p>
 <h3>2. 导入已有书源</h3><p>「书源检验」支持上传或粘贴阅读 3.0 JSON。可导入单个对象、数组或多个文件，内容完全相同的记录自动去重。上传后不会自动请求站点。任务完成后书源与结果保存在本机，请勿导入含密钥或登录凭据的文件。</p>
-<h3>3. 开始检验</h3><p>「仅预检规则」检查待检验和待复核的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，每次超时 180 秒。超时项默认以并发 2 复测一次。批量重检会保留客户端通过项，仍可在详情里单条重检。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
+<h3>3. 开始检验</h3><p>「工坊直检」独立重查筛选范围内的所有书源，替换上次检验结果。它不需要阅读、回执或局域网地址。「仅预检规则」检查待检验和未完成的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，每次超时 180 秒。超时项默认以并发 2 复测一次。批量重检会保留客户端通过项，仍可在详情里单条重检。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
 <p>支持公开 GET、同站搜索 POST、CSS、XPath、常用 JSONPath、正则、变量与部分 JavaScript。脚本在独立进程内计算，不能直接联网或读取本地文件。需要安卓接口、登录或 WebView 的书源可点「阅读客户端复检」。</p>
 <h3>4. 修复与导出</h3><p>默认按原规则检验。开启自动修复时，在提取失败后尝试更换选择器，并在本次页面上复检。还可在详情里修改 JSON 后重新检验。「导出书源」仅包含当前筛选范围内已通过或已修复的书源。「导出报告」会记录当前范围内每项的状态、检验步骤和失败原因。请仅使用你信任的书源，网页抽检不能保证客户端可用或脚本安全。</p>`,
   );
@@ -200,7 +200,7 @@ $("aboutChecks").onclick = () =>
   <h3>详情、目录和正文</h3>
   <p>每个入口抽查首本书，详情可沿用列表书名。目录跳过无链接的卷标题，只读取首个可读章节。提取结果非空即通过，不要求 32 字或第二章。正文规则为空时，阅读使用章节链接，结果中会注明未请求正文。文件下载类只检查到下载链接。</p>
   <h3>结果范围</h3>
-  <p>检验页支持公开 GET、同站搜索 POST、HTML、XPath、JSONPath 和部分脚本计算。不检查实际播放、分页或自定义登录。依赖安卓接口、WebView 等环境时，可用「阅读客户端复检」对接手机校验。仅勾选部分项目时，通过只代表这些项目。每条记录的详情和报告保留本次设置及耗时。</p>`,
+  <p>检验页支持公开 GET、同站搜索 POST、HTML、XPath、JSONPath 和部分脚本计算。不检查实际播放、分页或自定义登录。使用「工坊直检」可跳过预检筛除，独立重查筛选范围内所有条目。它只检验原规则，不自动修复。仅勾选部分项目时，通过只代表这些项目。每条记录的详情和报告保留本次设置及耗时。</p>`,
   );
 function checkScope(options) {
   if (!options) return "";
@@ -276,7 +276,7 @@ function tagsOf(r) {
       tags.unshift(
         ...r.tags.map((t) =>
           t === "暂不支持"
-            ? r.status === "pending" ? "部分入口待复核" : "需客户端复核"
+            ? r.status === "pending" ? "部分入口待直检" : "可尝试工坊直检"
             : t,
         ),
       );
@@ -737,6 +737,8 @@ function summary(r) {
       .map((x) => x.mode);
     return "待联网 · " + good.join("、") + (r.error ? "　" + r.error : "");
   }
+  if (r.direct && r.status === "unsupported")
+    return "直检未完成 · 已完成 " + r.completedSteps + " 步 · " + r.error;
   if (r.status === "unsupported" && !r.deviceAt)
     return (r.preflight ? "预检未能判断，未访问站点" : "工坊未能完成检验") + " · " + r.error;
   if (r.error) return r.error;
@@ -780,11 +782,13 @@ function render() {
     good = exportable().length;
   $("send").disabled = $("export").disabled = busy || !good;
   $("native").disabled = busy || importing;
+  $("directCheck").disabled = busy || importing || !check || !current.length;
+  $("directCheck").textContent = "工坊直检" + (check && current.length ? " (" + current.length + ")" : "");
   $("preflight").disabled =
     busy ||
     importing ||
     !current.some((r) => r.status === "pending" || r.status === "unsupported");
-  const nDevice = check ? current.filter(needsDevice).length : 0;
+  const nDevice = check ? current.filter(r => !r.direct && needsDevice(r)).length : 0;
   $("native").textContent =
     "阅读客户端复检" + (nDevice ? " (" + nDevice + ")" : "");
   $("report").hidden = !check;
@@ -854,7 +858,7 @@ function stepsHTML(r) {
     (r.steps || [])
       .map(
         (s) =>
-          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "待复核" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
+          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "未完成" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
       )
       .join("") || (r.error ? `<p>${safe(r.error)}</p>` : "")
   );
@@ -892,9 +896,12 @@ $("list").onclick = (e) => {
      ${chips(tagsOf(r))}
      ${r.deviceAt ? "<p>阅读客户端回执 · " + safe(new Date(r.deviceAt).toLocaleString("zh-CN")) + "<br>按手机端设置执行，重新检验将使用网页端。</p>" : ""}
      ${r.firstTimeout ? "<p>首轮超时，已复测一次。以下为复测结果。<br>首轮记录　" + safe(r.firstTimeout.error || "请求超时") + "</p>" : ""}
-     ${r.timeout ? "<p>当前网络或设备未在时限内完成检验。可单条重试，或交给阅读客户端复核。</p>" : ""}
+     ${r.timeout ? "<p>当前网络或设备未在时限内完成检验。可单条重试。</p>" : ""}
      ${technicalSummary(r)}
-     ${r.status === "unsupported" && !r.deviceAt ? "<p>工坊无法完整执行这条规则。书源在阅读中仍可能正常使用，可用「阅读客户端复检」核对。</p>" : ""}
+     ${r.direct ? "<p>工坊直检 · 已完成 " + Number(r.completedSteps || 0) + " 步" +
+       (Number.isInteger(r.requestCount) ? " · 请求尝试 " + r.requestCount + " 次" : "") +
+       "。仅使用本次结果。</p>" : ""}
+     ${r.status === "unsupported" && !r.deviceAt && !r.direct ? "<p>可使用「工坊直检」逐步检查这条规则，查看实际完成的步骤和停止原因。</p>" : ""}
      ${r.preflight ? "<p>规则预检已结束，未请求目标站点。</p>" : ""}
      ${r.options ? `<p>校验项目　${safe(checkScope(r.options))}<br>单源超时　${r.options.timeout} 秒${r.durationMs != null ? "　·　耗时 " + r.durationMs + " ms" : ""}${r.key ? "<br>搜索词　" + safe(r.key) : ""}</p>` : ""}
      ${r.status === "fixed" ? "<p>新规则已按所有选定入口复检。</p>" : ""}
@@ -967,6 +974,7 @@ function lock() {
     "lookup",
     "emptyQueue",
     "checkStart",
+    "directCheck",
     "send",
     "export",
   ])
@@ -986,6 +994,7 @@ const fields = {
     "chapterUrl",
     "preUpdateJs",
     "isVolume",
+    "isVip",
     "formatJs",
     "nextTocUrl",
   ],
@@ -1208,7 +1217,7 @@ $("native").onclick = () => {
   };
 };
 
-function requestFor(r, repair, rules) {
+function requestFor(r, repair, rules, independent = false) {
   if (!checking()) return { url: r.url, key: r.key, repair, rules };
   const source = {};
   for (const k of [
@@ -1227,6 +1236,15 @@ function requestFor(r, repair, rules) {
   ))
     source.jsLibTooLong = true;
   else if (lib) source.jsLib = lib;
+  // Rule comments may contain private data. Only send locally referenced
+  // helpers to the packaged Android engine. Never send them to the web API.
+  if (independent && window.bookforgeRequest) {
+    source.bookSourceName = r.input.bookSourceName;
+    const helper = r.input.bookSourceComment;
+    if (typeof helper === "string" && helper.length <= 12000 &&
+        /eval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)/.test(JSON.stringify(r.input)))
+      source.bookSourceComment = helper;
+  }
   if (r.input.header) {
     try {
       const raw =
@@ -1273,7 +1291,7 @@ function requestFor(r, repair, rules) {
     source,
     key: $("checkKey").value.trim(),
     repair,
-    options: readSettings(),
+    options: { ...readSettings(), independent },
   };
 }
 async function post(endpoint, value) {
@@ -1367,7 +1385,7 @@ function* preflightGroups(items, repair, rules) {
   if (group.length) yield { group, payload };
 }
 
-async function batch(items, repair, rules = [], preview = false) {
+async function batch(items, repair, rules = [], preview = false, direct = false) {
   if (!items.length || busy || importing) return;
   if (checking() && !$("checkTimeout").reportValidity()) return;
   busy = true;
@@ -1391,7 +1409,7 @@ async function batch(items, repair, rules = [], preview = false) {
   if (innerWidth <= 760)
     document.querySelector(".output").scrollIntoView({ behavior: "smooth" });
   // Batch structural errors locally on the server before issuing any site requests.
-  if (checking() && (preview || items.length > 8)) {
+  if (!direct && checking() && (preview || items.length > 8)) {
     queue.length = 0;
     for (const { group, payload } of preflightGroups(items, repair, rules)) {
       if (progress.stopped) break;
@@ -1431,7 +1449,7 @@ async function batch(items, repair, rules = [], preview = false) {
       try {
         data = await post(
           checking() ? "check" : "make",
-          requestFor(r, repair, rules),
+          requestFor(r, repair, rules, direct),
         );
       } catch (e) {
         if (progress.stopped) return;
@@ -1449,6 +1467,10 @@ async function batch(items, repair, rules = [], preview = false) {
         };
       }
       if (progress.stopped) return;
+      if (direct) {
+        data.direct = true;
+        data.completedSteps ??= 0;
+      }
       if (progress.retrying) {
         data.firstTimeout = timedOut.get(r);
       } else if (retry && data.status === "failed" && data.timeout === true) {
@@ -1482,6 +1504,11 @@ async function batch(items, repair, rules = [], preview = false) {
       rows = workspace().rows = rows.filter((r) => r.status);
     }
     toast("已停止，保留已完成的结果");
+  }
+  if (direct && !progress.stopped) {
+    const count = (state) => items.filter((r) => r.status === state).length;
+    toast("工坊直检共 " + items.length + " 条，通过 " + count("passed") +
+      " 条，未通过 " + count("failed") + " 条，未完成 " + count("unsupported") + " 条");
   }
   if (preview && !progress.stopped) {
     toast(
@@ -1521,6 +1548,7 @@ $("preflight").onclick = () =>
     [],
     true,
   );
+$("directCheck").onclick = () => batch(visible(), false, [], false, true);
 $("checkStart").onclick = () => batch(toCheck(visible()), $("repair").checked);
 $("export").onclick = () => {
   const sources = exportable().map(outputSource);
@@ -1538,11 +1566,14 @@ $("report").onclick = () => {
     书源名: r.input.bookSourceName,
     网址: r.url,
     来源: r.origin,
-    状态: states[rowState(r)],
+    状态: r.direct && r.status === "unsupported" ? "直检未完成" : states[rowState(r)],
     首轮超时记录: r.firstTimeout,
     复测后通过: r.firstTimeout ? ["passed", "fixed"].includes(r.status) : undefined,
     仅规则预检: r.preflight,
-    需要客户端复核: Boolean(needsDevice(r)),
+    检验方式: r.direct ? "工坊直检" : r.deviceAt ? "客户端回执" : r.preflight ? "预检" : "常规检验",
+    已完成步骤: r.completedSteps,
+    请求次数: r.requestCount,
+    需要客户端复核: r.direct ? undefined : Boolean(needsDevice(r)),
     检验模式: r.mode,
     校验项目: r.deviceAt ? "以手机端设置为准" : checkScope(r.options),
     客户端检验时间: r.deviceAt,

@@ -147,9 +147,14 @@ def encode_form(raw, charset, static):
     return "&".join(out).encode("ascii")
 
 
-def make_request(raw, mode):
+def make_request(raw, mode, *, declared=False):
     ctx = current.get()
     base = ctx.base
+    declared = (
+        declared
+        and raw.startswith(("http://", "https://"))
+        and not re.search(r"@js:|<js>|\{\{[^}]*[.(]", raw, re.I)
+    )
     prefix = re.match(r"^<js>(.*?)</js>\s*(?=\S)", raw, re.DOTALL | re.IGNORECASE)
     if prefix:
         script_value(prefix[0].strip(), "")
@@ -160,6 +165,8 @@ def make_request(raw, mode):
             check_script(code)
             raw = head if ctx.static else as_text(calculate(code, head))
     raw = script_value(raw, "/dynamic")
+    # A trailing half-closed keyword placeholder is unambiguous at the end.
+    raw = re.sub(r"\{\{(key|page)\}$", r"{{\1}}", raw)
     raw = re.sub(r"(?<![\{$])\{(key|page)\}(?!\})", r"{{\1}}", raw)
     raw = re.sub(r""",<\s*([\s\S]*?["']method["'][\s\S]*?)>$""", r",{\1}", raw)
     address, options = split_options(raw)
@@ -176,7 +183,21 @@ def make_request(raw, mode):
         "type",
         "retry",
     }
+    extra_js = opts.get("js")
+    if isinstance(extra_js, str) and re.fullmatch(
+        r"""\s*java\.(?:toast|log)\(\s*(['"])[^'"]{0,150}\1\s*\);?\s*""", extra_js
+    ):
+        opts.pop("js")
     wv = str(opts.get("webview", "")).strip().lower()
+    if (
+        ctx.independent
+        and isinstance(extra_js, str)
+        and "java.headerMap.put" in extra_js
+        and "is_human" in extra_js
+        and "cookie" in extra_js.lower()
+        and not opts.get("body")
+    ):
+        raise Unsupported("网站要求人机验证，未自动设置验证 Cookie")
     if set(opts) - allowed or wv not in (
         "",
         "false",
@@ -189,8 +210,10 @@ def make_request(raw, mode):
     use_webview = wv in ("true", "1")
     web_js = opts.get("webjs") or ""
     delay = str(opts.get("webviewdelaytime", 600))
-    if not isinstance(web_js, str) or len(web_js) > 24000 or (
-        not use_webview and (web_js or "webviewdelaytime" in opts)
+    if (
+        not isinstance(web_js, str)
+        or len(web_js) > 24000
+        or (not use_webview and (web_js or "webviewdelaytime" in opts))
     ):
         raise Unsupported("需要有效的 WebView 脚本选项")
     if not re.fullmatch(r"[0-9]{1,5}", delay) or int(delay) > 10000:
@@ -217,6 +240,39 @@ def make_request(raw, mode):
         body = None
         if method == "POST":
             data = opts.get("body", "")
+            # Old public search forms sometimes include an unrelated login
+            # button. Send only the search field, never a login action.
+            if (
+                mode == "搜索"
+                and urlsplit(url).path.endswith("/modules/article/search.php")
+                and data == "searchkey={{key}}&action=login"
+            ):
+                data = "searchkey={{key}}"
+                feature("仅提交搜索词")
+            same_host = urlsplit(url).hostname == urlsplit(base).hostname
+            if (
+                not same_host
+                and ctx.independent
+                and declared
+                and mode == "搜索"
+                and not h
+                and not use_webview
+                and not urlsplit(url).query
+                and re.fullmatch(
+                    r"/(?:s\.php|[a-z]+/search/search)", urlsplit(url).path
+                )
+                and isinstance(data, str)
+            ):
+                if data == "s={{key}}":
+                    same_host = True
+                elif re.fullmatch(
+                    r"device=\d+&app=[a-z]+&keyword=\{\{key\}\}&page=\{\{page-1\}\}",
+                    data,
+                ):
+                    data = "keyword={{key}}&page=0"
+                    same_host = True
+                if same_host:
+                    feature("仅提交公开搜索词")
             key = str(current.get().env.get("key") or "")
             try:
                 probe = expand(str(data), static=ctx.static)
@@ -224,7 +280,7 @@ def make_request(raw, mode):
                 probe = str(data)
             if (
                 mode != "搜索"
-                or urlsplit(url).hostname != urlsplit(base).hostname
+                or not same_host
                 or (
                     key
                     and key not in probe
@@ -281,8 +337,12 @@ def make_request(raw, mode):
             raise Unsupported("GET 不能附带请求体")
         if h or body is not None or use_webview:
             return Request(
-                url, body, tuple(h.items()), web_view=use_webview,
-                web_js=web_js, wait_ms=int(delay),
+                url,
+                body,
+                tuple(h.items()),
+                web_view=use_webview,
+                web_js=web_js,
+                wait_ms=int(delay),
             )
         return url
     except UnicodeError:

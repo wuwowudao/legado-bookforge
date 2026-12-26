@@ -16,12 +16,25 @@ RUNTIME = r"""
       const {input, script, env, vars, base} = job;
       const host = job.host || {};
       const toJSON = JSON.stringify;
+      if (host.clock) {
+        const Clock = Date;
+        const Now = function (...args) {
+          if (!new.target) return new Clock(host.clock).toString();
+          return args.length ? new Clock(...args) : new Clock(host.clock);
+        };
+        Now.prototype=Clock.prototype;
+        Object.setPrototypeOf(Now,Clock);
+        Now.now=()=>host.clock;
+        globalThis.Date=Now;
+        let seed=host.seed;
+        Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+      }
       const get = k => vars[k] ?? '';
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
       const source = {get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
           getLoginHeader: () => null, header: env.safeHeaders, putVariable: v => put("_source", v),
-          bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
+          bookSourceName: env.bookSourceName ?? "", bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
 
       // 宿主调用：命中缓存就返回，未命中抛出一次性请求，由外层补齐后重跑。
@@ -125,10 +138,15 @@ RUNTIME = r"""
         const element = {
           toJSON: () => data.outerHtml, text: () => data.text, ownText: () => data.own.trim(), toString: () => data.outerHtml,
           attr: k => String(data.attrs[k] ?? ""),
+          attributes: () => Object.entries(data.attrs).map(([k,v]) => ({
+            getKey:()=>k, getValue:()=>v, toString:()=>k+'="'+v+'"',
+          })),
+          parent: () => ({attr: k=>String(data.parentAttrs[k] ?? "")}),
           html: () => data.html, outerHtml: () => data.outerHtml,
           select: sel => {
             const css = String(sel);
-            const rows = css === "a" && data.links != null ? data.links :
+            const rows = data.lookups && Object.hasOwn(data.lookups,css) ? data.lookups[css] :
+              css === "a" && data.links != null ? data.links :
               JSON.parse(call("select", toJSON({html: data.outerHtml, css})));
             return collection(rows, () => {
               data.html = call("remove", toJSON({html: data.html, css}));
@@ -156,7 +174,9 @@ RUNTIME = r"""
           toJSON: () => list.map(x => x.outerHtml()),
           toString: () => list.map(x => x.outerHtml()).join(""),
           select: sel => {
-            const selected = Jsoup.parse(methods.outerHtml()).select(sel);
+            const selected = sel === "a" && rows.every(r=>r.links)
+              ? collection(rows.flatMap(r=>r.links))
+              : Jsoup.parse(methods.outerHtml()).select(sel);
             Object.defineProperty(selected, "remove", {
               value: () => list.forEach(x => x.select(sel).remove()),
             });
@@ -168,9 +188,17 @@ RUNTIME = r"""
           Object.defineProperty(list, key, {value, configurable: true});
         return list;
       };
+      const localSelect = (node, css) => {
+        if (elementInfo.has(node)) {
+          const v=elementInfo.get(node);
+          if (v.tag===css) return collection([v]);
+          if ((css==="a" || css===v.tag+">a") && v.links) return collection(v.links);
+        }
+        return collection(JSON.parse(call("select",toJSON({html:String(node), css:String(css)}))));
+      };
       const Jsoup = {parse: html => ({
         selectFirst(sel) { return this.select(sel).first(); },
-        select: sel => collection(JSON.parse(call("select", toJSON({html: String(html), css: String(sel)})))),
+        select: sel => localSelect(html,sel),
         text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
         body: () => ({text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()}),
         html: () => String(html), outerHtml: () => String(html),
@@ -218,7 +246,131 @@ RUNTIME = r"""
           headers: name => response.redirected && /^location$/i.test(name) ? [response.url] : [],
         };
       };
+      // An inert argument list is allowed. Page text is never used as code.
+      const invalidData = () => call("invalidData", "");
+      const __bfData = (literal, handlers) => {
+        const m = /^\s*([A-Za-z]+)\(([\s\S]*)\)\s*;?\s*$/.exec(String(literal));
+        if (!m || !Object.hasOwn(handlers,m[1]) || !["d","x","decryptFunc"].includes(m[1]))
+          return invalidData();
+        let args;
+        try { args = JSON.parse("[" + m[2] + "]"); }
+        catch (_) { return invalidData(); }
+        const f = handlers[m[1]];
+        if (typeof f !== "function" || args.length !== f.length || !args.length ||
+            args.length > 4 || !args.every(x => typeof x === "string")) return invalidData();
+        return f(...args);
+      };
+      const __bfOrder = (text, n) => {
+        const m = /\boriginalOrder\s*=\s*([^;]*);/.exec(String(text));
+        if (!m || m[1].length > 30000 || !/^\[[0-9,\s]*\]\s*$/.test(m[1])) return invalidData();
+        let a;
+        try { a=JSON.parse(m[1]); } catch (_) { return invalidData(); }
+        if (a.length > 3000 || (n !== undefined && n !== a.length) ||
+            new Set(a).size !== a.length ||
+            !a.every(i=>Number.isInteger(i) && i>=0 && i<a.length)) return invalidData();
+        return a;
+      };
+      const __bfFields = text => {
+        const re = /var\s+(\w{1,40})\s*=\s*"(\w{1,512})";/gy;
+        let m, end=0;
+        while ((m=re.exec(text))) {
+          if (Object.hasOwn(globalThis,m[1]) || ["__proto__","prototype","constructor"].includes(m[1]))
+            return invalidData();
+          globalThis[m[1]]=m[2]; end=re.lastIndex;
+        }
+        if (!end || end !== text.length) return invalidData();
+      };
+      const bytes64 = s => {
+        const base64=String(s);
+        const v = {base64};
+        Object.defineProperty(v,"length",{get:()=>Math.floor(base64.replace(/[=\s]/g,"").length*3/4)});
+        return v;
+      };
+      const strBytes = s => bytes64(b64encode(String(s)));
+      const codec = (action,text,key,spec,iv="") =>
+        call("codec",toJSON([action,text,key,spec,iv]));
+      const decodeText = (text,key,spec,iv)=>codec("decode",text,key,spec,iv);
+      const symmetric = (spec,key,iv) => ({
+        decryptStr: text=>decodeText(text,key,spec,iv),
+        encryptBase64: text=>codec("encode",text,key,spec,iv),
+        encryptHex: text=>codec("hex",text,key,spec,iv),
+      });
+      const CryptoJS = {
+        MD5: text=>md5(String(text)),
+        enc:{Utf8:{parse:strBytes}, Base64:{parse:bytes64}},
+        mode:{CBC:"CBC"}, pad:{Pkcs7:"PKCS7Padding",ZeroPadding:"ZeroPadding"},
+        AES:{decrypt:(text,key,opts={})=>{
+          const value = decodeText(text.ciphertext ?? text,key,
+            "AES/"+(opts.mode ?? "CBC")+"/"+(opts.padding ?? "PKCS7Padding"),opts.iv);
+          return {toString:()=>value};
+        }},
+      };
+      const byteString = (text) => {
+        const data = String(text).replace(/\s/g,"").replace(/=+$/,"");
+        if (!/^[A-Za-z\d+/]*$/.test(data) || data.length%4===1 || data.length > 1500000)
+          return invalidData();
+        const out=[];
+        let n=0, bits=0;
+        for(const c of data) {
+          n=(n<<6)|B64.indexOf(c); bits+=6;
+          if(bits>=8) out.push((n>>(bits-=8))&255);
+        }
+        return out;
+      };
+      const byteValue = bytes => {
+        let b64="";
+        for(let i=0;i<bytes.length;i+=3){
+          const n=(bytes[i]<<16)|((bytes[i+1]||0)<<8)|(bytes[i+2]||0);
+          b64+=B64[(n>>18)&63]+B64[(n>>12)&63]+
+            (i+1<bytes.length?B64[(n>>6)&63]:"=")+(i+2<bytes.length?B64[n&63]:"=");
+        }
+        return {base64:b64};
+      };
+      // These are plain JavaScript value adapters. They have no class loader,
+      // reflection, native callbacks, network access or persistent state.
+      function JString(value) {
+        const s = value?.base64 !== undefined ? b64decode(value.base64) : String(value);
+        return new.target ? new String(s) : s;
+      }
+      function ByteSpec(bytes) {return bytes;}
+      function HashMap() {
+        const obj=Object.create(null);
+        Object.defineProperties(obj,{put:{value:(k,v)=>obj[k]=v},get:{value:k=>obj[k]}});
+        return obj;
+      }
+      const __bfLegacy={
+        HashMap, ArrayList, JString, SecretKeySpec:ByteSpec, IvParameterSpec:ByteSpec,
+        Base64:{
+          getDecoder:()=>({decode:s=>bytes64(JString(s))}),
+          decode:s=>bytes64(JString(s)), encodeToString:s=>s.base64, NO_WRAP:2,
+        },
+        Arrays:{copyOfRange:(s,a,b)=>byteValue(byteString(s.base64).slice(a,b))},
+        Cipher:{ENCRYPT_MODE:1,DECRYPT_MODE:2,getInstance(spec){
+          let direction,key,iv;
+          return {
+            init:(mode,k,v)=>{direction=mode;key=k;iv=v;},
+            doFinal:value=>{
+              if(direction===2) return decodeText(value,key,spec,iv);
+              if(direction===1) return bytes64(codec("encode",value,key,spec,iv));
+              return invalidData();
+            }
+          };
+        }},
+      };
+      Object.defineProperty(String.prototype,"getBytes",{value:function(){return strBytes(this);}});
       const java = {
+        hexDecodeToByteArray:s=>{
+          if(!/^(?:[0-9a-f]{2})*$/i.test(s)) return invalidData();
+          return byteValue((String(s).match(/../g)||[]).map(x=>parseInt(x,16)));
+        },
+        strToBytes: strBytes,
+        base64DecodeToByteArray: bytes64,
+        HMacHex: (text,spec,key)=>codec("hmac",text,key,spec),
+        HMacBase64: (text,spec,key)=>codec("hmac64",text,key,spec),
+        createSymmetricCrypto: symmetric,
+        aesBase64DecodeToString: decodeText,
+        desBase64DecodeToString: decodeText,
+        desEncodeToBase64String: (text,key,spec,iv)=>codec("encode",text,key,spec,iv),
         toNumChapter,
         setContent: html => {
           queryPage = String(html);
@@ -236,6 +388,12 @@ RUNTIME = r"""
           return query("getString", k, page);
         },
         startBrowser: () => call("interactive", ""),
+        open: () => call("interactive",""),
+        refreshExplore: () => call("interactive",""),
+        showBrowser: () => call("interactive",""),
+        openUrl: () => call("interactive",""),
+        searchBook: () => call("interactive",""),
+        androidId: () => "",
         getCookie: () => "",
         digestHex: (s, algorithm) => call("digest", toJSON([String(s), String(algorithm)])),
         startBrowserAwait: () => call("interactive", ""),
@@ -287,7 +445,7 @@ RUNTIME = r"""
               deleteProperty: (_, k) => Reflect.deleteProperty(load(), k),
             });
           }
-          const method = /\.select\(\s*["']a["']\s*\)/.test(script) ? "elementsWithLinks" : "getElements";
+          const method = (script.includes(".attributes(") || /\.select\(\s*["']a["']\s*\)/.test(script)) ? "elementsWithLinks" : "getElements";
           return asList(query(method, html).map(el));
         },
         t2s: text => call("t2s", String(text ?? "")),
@@ -305,7 +463,7 @@ RUNTIME = r"""
         }),
       };
       const cookie = {
-        getCookie: () => "", setCookie: noop, removeCookie: noop,
+        getKey: () => "", getCookie: () => "", setCookie: noop, removeCookie: noop,
         setCookieWithExpires: noop, getHeader: () => "",
       };
 
@@ -315,12 +473,17 @@ RUNTIME = r"""
         return values;
       }
       Object.assign(globalThis, env, {
+        __bfData, __bfOrder, __bfFields, CryptoJS, __bfLegacy,
+        __bfLiteral: text=>call("literal", String(text)),
         result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie, cache: {get, put},
         org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
         Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}, java: {util: {ArrayList}}},
         console: {log: noop, warn: noop, error: noop, info: noop},
       });
-      if (Array.isArray(input)) globalThis.result = asList(host.rows ? host.rows.map(el) : input);
+      if (Array.isArray(input)) globalThis.result = host.rows ? collection(host.rows) : asList(input);
+      env.chapter.isVip = ()=>Boolean(env.chapter.vip);
+      env.book.getVariable = k=>get("book:"+k);
+      env.book.putVariable = (k,v)=>put("book:"+k,v);
       let value;
       try {
         value = (0,eval)(script);

@@ -1034,6 +1034,13 @@ select:disabled {
 .deviceFile {
   text-underline-offset: 4px;
 }
+#directCheck {
+  background: var(--accent, #0b7567);
+  color: white;
+  padding: 7px 12px;
+  border-radius: 8px;
+}
+#directCheck:disabled { opacity: .55; }
 .engineActions {
   display: flex;
   gap: 14px;

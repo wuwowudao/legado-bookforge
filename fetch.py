@@ -7,6 +7,7 @@ import re
 import socket
 import sys
 import time
+import zlib
 from dataclasses import dataclass, replace
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
@@ -103,6 +104,19 @@ def resolve(host):
 
 
 def decode(data, ctype):
+    # Some servers omit Content-Encoding or return a second gzip layer. Never
+    # turn compressed bytes into a garbled, apparently empty HTML document.
+    if data.startswith(b"\x1f\x8b"):
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            data = inflater.decompress(data, 3_000_001)
+        except zlib.error:
+            raise Problem("网站返回的 gzip 内容损坏") from None
+        if len(data) > 3_000_000:
+            raise Problem("解压后页面超过 3 MB")
+        if not inflater.eof or inflater.unused_data:
+            raise Problem("网站返回的 gzip 内容不完整或包含多段数据")
+
     match = re.search(
         r'charset\s*=\s*["\x27]?([\w-]+)',
         ctype + " " + data[:2048].decode("ascii", "ignore"),

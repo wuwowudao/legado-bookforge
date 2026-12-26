@@ -119,8 +119,9 @@
             /></label>
           </div>
           <div class="engineNote">
-            支持搜索 POST、JSONPath、XPath 与隔离脚本计算。请只检验可信书源。
+            工坊直检会对当前筛选的全部书源重新联网，按勾选项目逐步验证并更新结果，无需打开阅读。请只检验可信书源。
             <div class="engineActions">
+              <button id="directCheck" title="重新联网，包含预检未完成和已有客户端结果的书源">工坊直检</button>
               <button id="preflight" title="只分析规则，不请求网站或运行脚本">
                 仅预检规则
               </button>

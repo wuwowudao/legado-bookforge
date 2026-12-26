@@ -91,6 +91,23 @@ public class MobileTest {
         }
     }
 
+    @Test public void directCheckReplacesPriorResultsWithoutPreflightOrDevice() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(Array.from({length:10},(_,i)=>({input:{bookSourceName:'test'+i,"
+                + "bookSourceUrl:'https://test'+i+'.example.org/'}})), '导入');"
+                + "rows.forEach(r=>r.status='unsupported'); rows[0].deviceAt=1; rows[0].status='passed';render();"
+                + "window.directCalls=[];window.bookforgeRequest=async (ep,v)=>{"
+                + "directCalls.push(ep==='check' && v.options.independent && !v.repair);"
+                + "return {status:'failed',error:'test',steps:[],direct:true,completedSteps:0}};"
+                + "$('directCheck').click()");
+            waitFor(activity, "!busy && directCalls.length===10");
+            assertEquals("true", eval(activity, "directCalls.every(Boolean)"
+                + " && rows.every(r=>r.direct && !r.deviceAt && r.status==='failed')"));
+        }
+    }
+
     @Test public void retryTimeoutOnceAndOfferFailedForNativeCheck() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");

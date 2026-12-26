@@ -10,8 +10,8 @@ android {
         applicationId "io.github.wuwowudao.bookforge"
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName "0.4.0"
+        versionCode 5
+        versionName "0.5.0"
         ndk { abiFilters "arm64-v8a", "x86_64" }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -68,7 +68,7 @@ def collectEngine = tasks.register("collectEngine", Sync) {
     into("generated")
     from("../..") {
         include "categories.py", "engine.py", "expressions.py", "fetch.py", "media.py",
-                "requests_legacy.py", "rule_context.py", "verification.py", "js_worker.py",
+                "requests_legacy.py", "rule_context.py", "rule_codec.py", "verification.py", "js_worker.py",
                 "reference.json"
         into "python"
     }

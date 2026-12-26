@@ -25,6 +25,7 @@ from rule_context import (
     current,
     expand,
     feature,
+    rule_html,
 )
 
 
@@ -221,7 +222,7 @@ def json_data(root):
 
 def raw_text(root):
     if isinstance(root, Tag):
-        return root.__dict__.get("_source_text") or str(root)
+        return root.__dict__.get("_source_text") or root.decode(formatter=rule_html)
     if isinstance(root, XPathElement):
         return xpath_html(root)
     return as_text(root)
@@ -442,7 +443,7 @@ def css_eval(root, node, limit):
                 el = copy(el)
                 for child in el.find_all(["script", "style"]):
                     child.decompose()
-            return str(el)
+            return el.decode(formatter=rule_html)
         if attr in ("ownText", "textNodes"):
             sep = "\n" if attr == "textNodes" else " "
             return sep.join(
@@ -683,8 +684,7 @@ def script_query(root, payload):
 
         nodes = select(root, parse(query), limit=40 if method == "getElement" else 3000)
         nodes = [
-            script_row(raw_text(x)) if isinstance(x, XPathElement) else x
-            for x in nodes
+            script_row(raw_text(x)) if isinstance(x, XPathElement) else x for x in nodes
         ]
         if not all(isinstance(node, Tag) for node in nodes):
             raise Unsupported("脚本元素查询仅支持 HTML 节点")
@@ -791,7 +791,19 @@ def evaluate(root, node, limit=3000):
             ]
         else:
             inp = root if isinstance(root, list) and not node[4] else raw_text(root)
-        ans = calculate(node[2], inp, root=root, rows=rows)
+        script = node[2]
+        if "{{" in script:
+
+            def field_id(m):
+                token = value(root, parse(m[1], True))
+                # A field is data. Do not splice arbitrary identifiers or
+                # expressions from a page into executable JS.
+                if not re.fullmatch(r"-?[0-9]{1,30}|true|false", token):
+                    raise Unsupported("脚本字段 " + m[1] + " 缺失或不是数字、布尔值")
+                return token
+
+            script = re.sub(r"\{\{(\$\.[\w.]+)\}\}", field_id, script)
+        ans = calculate(script, inp, root=root, rows=rows)
         if node[3]:
             if isinstance(ans, list) and node[3][0] == "js" and not node[4]:
                 return evaluate(ans, node[3], limit)
