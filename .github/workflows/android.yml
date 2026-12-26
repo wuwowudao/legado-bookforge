@@ -56,10 +56,12 @@ jobs:
           arch: x86_64
           target: google_apis_ps16k
           avd-name: bookforge16k
+          # The x86_64 16 KiB emulator exhausted RAM during WebView startup at the default size.
+          ram-size: 6144M
           profile: pixel_6
           disable-animations: true
           script: |
-            adb shell getconf PAGE_SIZE
+            adb shell getconf PAGE_SIZE | grep -w 16384
             cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest --rerun
       - name: 核对测试包签名和包名
         shell: bash
