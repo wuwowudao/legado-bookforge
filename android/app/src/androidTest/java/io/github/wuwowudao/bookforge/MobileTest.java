@@ -47,6 +47,30 @@ public class MobileTest {
         fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
     }
 
+    @Test public void fallbackEvaluatesPackagedRuleWorker() throws Exception {
+        android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String worker = MainActivity.runtime(ctx).getModule("js_worker").get("RUNTIME").toString();
+        org.json.JSONObject job = new org.json.JSONObject()
+                .put("script", "java.put('a','已保存'); result.trim()")
+                .put("env", new org.json.JSONObject("{\"book\":{},\"chapter\":{}}"))
+                .put("base", "https://books.example.org/")
+                .put("input", "  春天  ")
+                .put("vars", new org.json.JSONObject())
+                .put("host", new org.json.JSONObject());
+        RuleChannel channel = new RuleChannel();
+        try {
+            String output = channel.evaluate(ctx, "globalThis.__job=" + job + ";" + worker);
+            org.json.JSONArray values = new org.json.JSONArray(output);
+            assertEquals("春天", values.getString(0));
+            assertEquals("已保存", values.getJSONObject(1).getString("a"));
+            job.put("script", "java.ajax('/books')");
+            String request = channel.evaluate(ctx, "globalThis.__job=" + job + ";" + worker);
+            assertTrue(new org.json.JSONObject(request).has("host"));
+        } finally {
+            channel.close(ctx);
+        }
+    }
+
     @Test public void isolatedRuleServiceKeepsJobsSeparate() throws Exception {
         android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         RuleChannel channel = new RuleChannel();

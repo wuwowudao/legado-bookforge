@@ -12,8 +12,6 @@ from mobile_engine import dispatch
 from requests_legacy import loose_object
 from rule_codec import transform
 from rule_context import Session, calculate, current
-from java import jclass
-supported = jclass("androidx.javascriptengine.JavaScriptSandbox")
 
 home = "https://books.example.org/"
 pages = {
@@ -62,10 +60,9 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     assert repaired["status"] == "fixed", repaired
     assert repaired["patch"]["ruleContent"]["content"] == "@css:#content@text"
 
-if supported.isSupported():
-    token = current.set(Session(home, "", False))
-    try:
-        assert calculate("result.trim()", "  春  ") == "春"
-        assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
-    finally:
-        current.reset(token)
+token = current.set(Session(home, "", False))
+try:
+    assert calculate("result.trim()", "  春  ") == "春"
+    assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
+finally:
+    current.reset(token)
