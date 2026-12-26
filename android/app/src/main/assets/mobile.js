@@ -214,7 +214,7 @@ window.bookforgeDiagnostics = async (selected, all) => {
   }
   const report = {
     format: "bookforge-diagnostics-1",
-    导出环境: { 工坊: env.app, 安卓API: env.apiLevel, WebView: env.webView, 沙箱支持: env.sandbox },
+    导出环境: { 工坊: env.app, 安卓API: env.apiLevel, WebView: env.webView, 沙箱支持: env.sandbox, 脚本引擎: env.scriptEngine },
     直检结果: snapshot,
   };
   window.bookforgeSave("工坊排查报告-" + snapshot.length + ".json", JSON.stringify(report, null, 2));

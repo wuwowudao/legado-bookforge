@@ -25,10 +25,17 @@ def isolated_eval(payload):
     )
     try:
         return str(sandbox.evaluate(program))
-    except Exception:
-        raise Unsupported(
-            "脚本需要支持独立沙箱的新版 Android System WebView，或脚本执行失败"
-        ) from None
+    except jclass("java.lang.Exception") as exc:
+        # Report infrastructure errors without exposing user script text.
+        if isinstance(exc, jclass("java.util.concurrent.TimeoutException")):
+            raise Unsupported("独立脚本沙箱超时，未能确认书源是否可用") from None
+        if isinstance(exc, jclass("java.util.concurrent.ExecutionException")):
+            cause = exc.getCause()
+            if cause and cause.getClass().getSimpleName() == "SandboxDeadException":
+                raise Unsupported(
+                    "系统脚本沙箱已退出，请更新 Android System WebView"
+                ) from None
+        raise Unsupported("独立脚本沙箱未能执行此规则，请检查脚本或系统组件") from None
 
 
 def check(item, preflight=False, explain=False):

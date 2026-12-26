@@ -6,6 +6,8 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
         android:theme="@style/Bookforge">
+        <service android:name=".RuleService" android:process=":rules"
+            android:isolatedProcess="true" android:exported="false" />
         <activity android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout|uiMode"
             android:windowSoftInputMode="adjustResize"

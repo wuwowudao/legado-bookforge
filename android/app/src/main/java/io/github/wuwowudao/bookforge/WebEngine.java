@@ -3,6 +3,7 @@ package io.github.wuwowudao.bookforge;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -53,7 +54,7 @@ public final class WebEngine {
         }
     }
 
-    private static final class Render extends WebViewClient {
+    static final class Render extends WebViewClient {
         final Handler main = new Handler(Looper.getMainLooper());
         final CountDownLatch done = new CountDownLatch(1);
         volatile boolean closed;
@@ -63,6 +64,7 @@ public final class WebEngine {
         String code;
         int delay;
         boolean evaluating;
+        boolean rendererGone;
         final Runnable extract = this::evaluate;
 
         void start(String url, int waitMs, String script, String html) {
@@ -85,6 +87,12 @@ public final class WebEngine {
             } catch (Exception e) {
                 finish(e);
             }
+        }
+
+        @Override public boolean onRenderProcessGone(WebView target, RenderProcessGoneDetail detail) {
+            rendererGone = true;
+            finish(new IllegalStateException("WebView 渲染进程已退出"));
+            return true;
         }
 
         @Override public void onPageFinished(WebView target, String address) {
@@ -133,8 +141,7 @@ public final class WebEngine {
         void release() {
             main.removeCallbacks(extract);
             if (view != null) {
-                view.stopLoading();
-                view.setWebViewClient(null);
+                if (!rendererGone) view.stopLoading();
                 view.destroy();
                 view = null;
             }

@@ -195,9 +195,17 @@ def download(request, end, addresses):
 
 def _download_at(request, end, p, proxy, ip):
     url = request.url
+    tls = {}
+    if p.scheme == "https" and (
+        hasattr(sys, "getandroidapilevel") or sys.platform == "android"
+    ):
+        # Chaquopy may load the system trust store instead of SSL_CERT_FILE.
+        # mobile_engine supplies the packaged CA bundle, never the source.
+        if bundle := os.getenv("SSL_CERT_FILE"):
+            tls["ca_certs"] = bundle
     if proxy:
         # Managed forward proxies enforce network policy and resolve the target.
-        pool = urllib3.ProxyManager(proxy)
+        pool = urllib3.ProxyManager(proxy, **tls)
         target = url
     else:
         args = (
@@ -206,7 +214,7 @@ def _download_at(request, end, p, proxy, ip):
             else {}
         )
         pool = (
-            urllib3.HTTPSConnectionPool(ip, p.port or 443, **args)
+            urllib3.HTTPSConnectionPool(ip, p.port or 443, **args, **tls)
             if args
             else urllib3.HTTPConnectionPool(ip, p.port or 80)
         )

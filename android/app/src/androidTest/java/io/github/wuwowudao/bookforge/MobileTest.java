@@ -47,6 +47,66 @@ public class MobileTest {
         fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
     }
 
+    @Test public void isolatedRuleServiceKeepsJobsSeparate() throws Exception {
+        android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        RuleChannel channel = new RuleChannel();
+        try {
+            assertEquals("中文", channel.evaluate(context, "globalThis.secret=123; '中文'"));
+            assertEquals("undefined,undefined,undefined,undefined", channel.evaluate(context,
+                    "[typeof secret,typeof java,typeof fetch,typeof Bookforge].join(',')"));
+            assertEquals("1200000", channel.evaluate(context, "'x'.repeat(1200000).length.toString()"));
+            try {
+                channel.evaluate(context, "throw new Error('private')");
+                fail("A script exception must not produce a successful result");
+            } catch (java.io.IOException expected) {
+                assertFalse(String.valueOf(expected.getMessage()).contains("private"));
+            }
+            assertEquals("recovered", channel.evaluate(context, "'recovered'"));
+        } finally {
+            channel.close(context);
+        }
+    }
+
+    @Test public void rendererExitOffersOneFreshPage() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            String ready = "typeof catalog === 'object' && catalog.size === 2394";
+            waitFor(activity, ready);
+            activity.onActivity(a -> {
+                android.webkit.WebView old = a.web;
+                android.webkit.WebViewClient client = old.getWebViewClient();
+                assertTrue(client.onRenderProcessGone(old, null));
+                assertNull(a.web);
+                assertNull(old.getParent());
+                assertTrue(a.getWindow().getDecorView().findViewWithTag("reloadPage").performClick());
+                assertNotSame(old, a.web);
+                assertNotNull(a.web);
+                assertNull(a.getWindow().getDecorView().findViewWithTag("reloadPage"));
+                // A late callback from the old page must not remove the replacement.
+                assertTrue(client.onRenderProcessGone(old, null));
+                assertNotNull(a.web);
+            });
+            waitFor(activity, ready);
+        }
+    }
+
+    @Test public void rendererExitEndsOnlyTheCurrentFetch() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        WebEngine.init(inst.getTargetContext());
+        WebEngine.Render job = new WebEngine.Render();
+        inst.runOnMainSync(() -> {
+            job.start("https://books.example.org/", 15000, "", "<p>old</p>");
+            assertNotNull(job.view);
+            assertTrue(job.onRenderProcessGone(job.view, null));
+            job.onPageFinished(job.view, "https://books.example.org/");
+            job.release();
+        });
+        assertTrue(job.done.await(1, TimeUnit.SECONDS));
+        assertTrue(job.failure instanceof IllegalStateException);
+        assertNull(job.view);
+        assertEquals("new", WebEngine.renderResponse("https://books.example.org/", 0,
+                "document.body.innerText", "<body>new</body>"));
+    }
+
     @Test public void webViewRendering() throws Exception {
         Instrumentation inst = InstrumentationRegistry.getInstrumentation();
         WebEngine.init(inst.getTargetContext());

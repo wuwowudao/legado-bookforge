@@ -53,6 +53,32 @@ class MobileNetwork(unittest.TestCase):
     def read(self, req):
         return fetch.download(req, time.monotonic() + 30, self.addresses)
 
+    @patch("fetch.sys.platform", "android")
+    @patch.dict(os.environ, {"SSL_CERT_FILE": "/app/certifi.pem"})
+    @patch("fetch.urllib3.ProxyManager")
+    @patch("fetch.urllib3.HTTPSConnectionPool")
+    def test_android_uses_supplied_trust_bundle_with_and_without_proxy(
+        self, pool, proxy
+    ):
+        pool.return_value.request.return_value = response("secure")
+        self.read(Request(HOME))
+        pool.assert_called_once_with(
+            self.ipv6,
+            443,
+            server_hostname="books.example.org",
+            assert_hostname="books.example.org",
+            ca_certs="/app/certifi.pem",
+        )
+        with patch.dict(os.environ, {"https_proxy": "http://proxy.example.org"}):
+            proxy.return_value.request.side_effect = urllib3.exceptions.SSLError(
+                "bad cert"
+            )
+            with self.assertRaisesRegex(Problem, "证书校验失败"):
+                self.read(Request(HOME))
+            proxy.assert_called_once_with(
+                "http://proxy.example.org", ca_certs="/app/certifi.pem"
+            )
+
     @patch("fetch.urllib3.HTTPSConnectionPool")
     def test_allowlisted_user_agent_reaches_transport(self, pool):
         pool.return_value.request.return_value = response("text")
