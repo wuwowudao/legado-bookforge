@@ -1039,7 +1039,8 @@ $("native").onclick = () => {
   <p>当前范围有 <b>${targets.length}</b> 个书源需要阅读客户端。${partial ? "其中 " + partial + " 个仍可在网页端检验部分入口。" : ""}手机可以执行网页端无法处理的安卓接口或 WebView 规则。请先确认书源可信。</p>
   ${pending.length ? `<label><input type="checkbox" id="includePending" ${targets.length ? "" : "checked disabled"}> 包含待联网书源（${pending.length}）</label>` : ""}
   ${failed.length ? `<label><input type="checkbox" id="includeFailed" ${targets.length || pending.length ? "" : "checked disabled"}> 包含未通过和超时书源（${failed.length}）</label>` : ""}
-  ${direct ? `<h3>${native ? "直接连接阅读" : "Web 直连（需客户端支持跨域）"}</h3>
+  ${native && window.bookforgeNgReview ? `<button class="primary" id="connectNg">阅读 NG 同机核对</button>` : ""}
+  ${direct ? `<h3>${native ? "原版阅读直连" : "Web 直连（需客户端支持跨域）"}</h3>
   ${native ? "" : "<p>新版阅读限制浏览器跨域访问，建议使用下方的 MCP 工具。</p>"}
   <p>手机须已保存同一版本书源，并开启阅读 Web 服务。先核对，再开始。有效结果自动写回工坊，未匹配项保持原状。校验将更新手机上的校验状态和耗时。</p>
   <button id="connectDevice" class="primary">直连阅读</button>
@@ -1073,6 +1074,7 @@ $("native").onclick = () => {
   function updateSelection() {
     const count = selection().length;
     $("deviceExport").textContent = "导出待复检 JSON（" + count + "）";
+    if ($("connectNg")) $("connectNg").disabled = !count;
     if (direct) $("connectDevice").disabled = !count;
     $("deviceExport").disabled = $("readDevice").disabled = !count;
     $("deviceError").textContent = count ? "" : "当前范围没有待复检书源，请调整筛选。";
@@ -1087,6 +1089,11 @@ $("native").onclick = () => {
   $("readDevice").onclick = () => $("deviceReceipt").click();
   const workspaceRows = rows;
   const error = $("deviceError");
+  if ($("connectNg")) $("connectNg").onclick = () => {
+    const selected = selection();
+    if (!selected.length || rows !== workspaceRows || busy) return;
+    window.bookforgeNgReview(selected, applyReceipt, error);
+  };
   if (direct) $("connectDevice").onclick = () => {
     const selected = selection();
     if (!selected.length || rows !== workspaceRows || busy) return;

@@ -3,21 +3,25 @@ package io.github.wuwowudao.bookforge;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeoutException;
 
-/** 一次性 WebView：渲染页面后回传 DOM 或执行一段脚本的结果，不与 Python 共享对象。 */
+/** 一次性 WebView。加载、脚本回调和释放都在主线程完成。 */
 public final class WebEngine {
-    private static Context context;
+    private static volatile Context context;
 
-    static synchronized void init(Context app) {
+    static void init(Context app) {
         context = app.getApplicationContext();
     }
 
@@ -26,23 +30,48 @@ public final class WebEngine {
     }
 
     public static String renderResponse(String url, int waitMs, String script, String html) throws Exception {
-        if (context == null) {
-            throw new IllegalStateException("WebEngine 尚未初始化");
+        return render(url, waitMs, script, html, 25000);
+    }
+
+    static String render(String url, int waitMs, String script, String html, int timeoutMs) throws Exception {
+        if (context == null || Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("请在初始化后通过工作线程渲染");
         }
-        final CountDownLatch done = new CountDownLatch(1);
-        final AtomicReference<String> result = new AtomicReference<>();
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        final Handler main = new Handler(Looper.getMainLooper());
-        main.post(() -> {
-            final WebView view;
-            try {
-                view = new WebView(context);
-            } catch (Throwable error) {
-                failure.set(error);
-                done.countDown();
-                return;
+        Render job = new Render();
+        job.main.post(() -> job.start(url, waitMs, script, html));
+        try {
+            if (!job.done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                throw new TimeoutException("WebView render timed out");
             }
+            if (job.failure != null) throw job.failure;
+            return job.value;
+        } finally {
+            // Also runs on timeout and worker interruption. Never destroy a view
+            // inside its own WebViewClient or evaluateJavascript callback.
+            job.closed = true;
+            job.main.post(job::release);
+        }
+    }
+
+    private static final class Render extends WebViewClient {
+        final Handler main = new Handler(Looper.getMainLooper());
+        final CountDownLatch done = new CountDownLatch(1);
+        volatile boolean closed;
+        Exception failure;
+        String value = "";
+        WebView view;
+        String code;
+        int delay;
+        boolean evaluating;
+        final Runnable extract = this::evaluate;
+
+        void start(String url, int waitMs, String script, String html) {
+            if (closed) return;
             try {
+                code = script == null || script.trim().isEmpty()
+                        ? "document.documentElement.outerHTML" : script;
+                delay = Math.max(0, waitMs);
+                view = new WebView(context);
                 WebSettings settings = view.getSettings();
                 settings.setJavaScriptEnabled(true);
                 settings.setAllowFileAccess(false);
@@ -50,52 +79,65 @@ public final class WebEngine {
                 settings.setDomStorageEnabled(html == null);
                 if (html != null) settings.setBlockNetworkLoads(true);
                 settings.setBlockNetworkImage(true);
-                final Runnable[] extract = new Runnable[1];
-                view.setWebViewClient(new WebViewClient() {
-                    @Override
-                    public void onPageFinished(WebView target, String address) {
-                        main.postDelayed(extract[0], Math.max(0, waitMs));
-                    }
-                });
-                extract[0] = () -> {
-                    String code = script == null || script.trim().isEmpty()
-                            ? "document.documentElement.outerHTML"
-                            : script;
-                    try {
-                        view.evaluateJavascript(code, value -> {
-                            try {
-                                Object parsed = value == null ? null : new JSONTokener(value).nextValue();
-                                result.set(parsed == null ? "" : String.valueOf(parsed));
-                            } catch (Throwable error) {
-                                failure.set(error);
-                            }
-                            done.countDown();
-                            view.post(view::destroy);
-                        });
-                    } catch (Throwable error) {
-                        failure.set(error);
-                        done.countDown();
-                        view.post(view::destroy);
-                    }
-                };
+                view.setWebViewClient(this);
                 if (html == null) view.loadUrl(url);
                 else view.loadDataWithBaseURL(url, html, "text/html", "UTF-8", null);
-            } catch (Throwable error) {
-                failure.set(error);
-                done.countDown();
-                view.post(view::destroy);
+            } catch (Exception e) {
+                finish(e);
             }
-        });
-        if (!done.await(25, TimeUnit.SECONDS)) {
-            main.post(() -> {
-                // 超时后不再等待，交给进程回收。
-            });
-            throw new IllegalStateException("WebView 渲染超时");
         }
-        if (failure.get() != null) {
-            throw new IllegalStateException(String.valueOf(failure.get()));
+
+        @Override public void onPageFinished(WebView target, String address) {
+            if (closed || evaluating) return;
+            main.removeCallbacks(extract);
+            main.postDelayed(extract, delay);
         }
-        String value = result.get();
-        return value == null ? "" : value;
+
+        @Override public void onReceivedError(WebView target, WebResourceRequest req, WebResourceError error) {
+            if (!req.isForMainFrame()) return;
+            finish(error.getErrorCode() == ERROR_TIMEOUT
+                    ? new TimeoutException("WebView render timed out")
+                    : new IllegalStateException("WebView 页面加载失败"));
+        }
+
+        @Override public void onReceivedHttpError(WebView target, WebResourceRequest req, WebResourceResponse res) {
+            if (req.isForMainFrame()) finish(new IllegalStateException("HTTP " + res.getStatusCode()));
+        }
+
+        void evaluate() {
+            if (closed || evaluating) return;
+            evaluating = true;
+            try {
+                view.evaluateJavascript(code, raw -> {
+                    if (closed) return;
+                    try {
+                        Object parsed = raw == null ? null : new JSONTokener(raw).nextValue();
+                        value = parsed == null || parsed == JSONObject.NULL ? "" : String.valueOf(parsed);
+                        finish(null);
+                    } catch (Exception e) {
+                        finish(e);
+                    }
+                });
+            } catch (Exception e) {
+                finish(e);
+            }
+        }
+
+        void finish(Exception e) {
+            if (closed) return;
+            closed = true;
+            failure = e;
+            done.countDown();
+        }
+
+        void release() {
+            main.removeCallbacks(extract);
+            if (view != null) {
+                view.stopLoading();
+                view.setWebViewClient(null);
+                view.destroy();
+                view = null;
+            }
+        }
     }
 }

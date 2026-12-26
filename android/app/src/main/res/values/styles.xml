@@ -1,4 +1,5 @@
 <resources>
+    <string name="app_name">书源工坊</string>
     <color name="teal">#0B665B</color>
     <style name="Bookforge" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/teal</item>

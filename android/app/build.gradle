@@ -10,11 +10,23 @@ android {
         applicationId "io.github.wuwowudao.bookforge"
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName "0.3.0"
+        versionCode 4
+        versionName "0.4.0"
         ndk { abiFilters "arm64-v8a", "x86_64" }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
+    // Keep the preview install independent of the maintainer-signed release.
+    buildTypes {
+        preview {
+            initWith release
+            applicationIdSuffix ".preview"
+            versionNameSuffix "-preview"
+            debuggable false
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    testBuildType = project.hasProperty("testPreview") ? "preview" : "debug"
     sourceSets.main.assets.srcDir("generated/assets")
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -56,6 +68,10 @@ def collectEngine = tasks.register("collectEngine", Sync) {
         include "categories.py", "engine.py", "expressions.py", "fetch.py", "media.py",
                 "requests_legacy.py", "rule_context.py", "verification.py", "js_worker.py",
                 "reference.json"
+        into "python"
+    }
+    from("../../static/legado-mcp.py") {
+        rename "legado-mcp.py", "ng_receipts.py"
         into "python"
     }
     from("../../static") {

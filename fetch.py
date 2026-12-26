@@ -26,10 +26,6 @@ class WebViewUnavailable(Problem):
     pass
 
 
-_WEB_CACHE = {}
-_WEB_CACHE_MAX = 8
-
-
 def _render_web_view(url, script, wait_ms, html=None):
     if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
         raise WebViewUnavailable("WebView 规则需要在安卓端检验")
@@ -42,21 +38,16 @@ def _render_web_view(url, script, wait_ms, html=None):
             return str(engine.renderResponse(url, int(wait_ms), script or "", html))
         return str(engine.fetch(url, int(wait_ms), script or ""))
     except Exception as exc:
+        if "WebView render timed out" in str(exc):
+            raise FetchTimeout("WebView 渲染超时") from None
         raise Problem(f"WebView 渲染失败：{exc}") from None
 
 
 def web_view(url, script="", wait_ms=600):
     """安卓端用系统 WebView 渲染后再取 DOM 或脚本结果。"""
-    key = (url, script or "", int(wait_ms))
-    if key in _WEB_CACHE:
-        value = _WEB_CACHE.pop(key)
-        _WEB_CACHE[key] = value
-        return value
-    value = _render_web_view(*key)
-    if len(_WEB_CACHE) >= _WEB_CACHE_MAX:
-        _WEB_CACHE.pop(next(iter(_WEB_CACHE)))
-    _WEB_CACHE[key] = value
-    return value
+    # Reader.cache already deduplicates requests in one attempt. A retry or
+    # another source must render a fresh page, including after a blank response.
+    return _render_web_view(url, script or "", int(wait_ms))
 
 
 def clean(url):

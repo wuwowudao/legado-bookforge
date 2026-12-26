@@ -484,7 +484,7 @@ def prepare(sources):
 NG_LIMIT = 64 * 1024 * 1024
 
 
-def ng_fetch(url):
+def ng_fetch(url, *, limit=NG_LIMIT):
     host, port = endpoint(url, web=True)
     conn = HTTPConnection(host, port, timeout=45)
     try:
@@ -492,9 +492,9 @@ def ng_fetch(url):
         reply = conn.getresponse()
         if reply.status != 200:
             raise Issue(f"阅读 NG Web 服务返回 HTTP {reply.status}，请核对地址和权限。")
-        raw = reply.read(NG_LIMIT + 1)
-        if len(raw) > NG_LIMIT:
-            raise Issue("阅读 NG 书源列表超过 64 MiB，无法完整核对。")
+        raw = reply.read(limit + 1)
+        if len(raw) > limit:
+            raise Issue(f"阅读 NG 书源列表超过 {limit // 1048576} MiB，无法完整核对。")
         data = json.loads(raw)
         if not isinstance(data, dict) or data.get("isSuccess") is not True:
             raise Issue("未取得阅读 NG 书源列表，请检查 Web 服务及版本。")

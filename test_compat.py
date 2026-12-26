@@ -1030,15 +1030,28 @@ class WebViewPaginationTest(unittest.TestCase):
         self.assertEqual(req.web_view, True)
         self.assertEqual(req.url, self.HOME + "find")
 
-    def test_webview_cache(self):
-        import fetch
+    def test_webview_cache_is_per_attempt(self):
+        from fetch import Reader, Request
+        req = Request("https://a.example.org/", web_view=True)
+        with patch("fetch._render_web_view", side_effect=["<b>first</b>", "<b>next</b>"]) as render:
+            first = Reader()
+            self.assertEqual(first(req)[1].text, "first")
+            self.assertEqual(first(req)[1].text, "first")
+            self.assertEqual(Reader()(req)[1].text, "next")
+        self.assertEqual(render.call_count, 2)
 
-        fetch._WEB_CACHE.clear()
-        with patch("fetch._render_web_view", return_value="<html></html>") as render:
-            self.assertEqual(fetch.web_view("https://a.example.org/"), "<html></html>")
-            self.assertEqual(fetch.web_view("https://a.example.org/"), "<html></html>")
-        render.assert_called_once()
-        fetch._WEB_CACHE.clear()
+    def test_android_webview_timeout_is_retryable(self):
+        import fetch
+        from unittest.mock import Mock
+        java = Mock()
+        java.jclass.return_value.fetch.side_effect = RuntimeError("java.util.concurrent.TimeoutException: WebView render timed out")
+        with patch.object(fetch.sys, "platform", "android"), patch("fetch.resolve"), patch.dict("sys.modules", java=java):
+            with self.assertRaises(fetch.FetchTimeout):
+                fetch.web_view("https://a.example.org/")
+            java.jclass.return_value.fetch.side_effect = RuntimeError("render failed")
+            with self.assertRaises(fetch.Problem) as failure:
+                fetch.web_view("https://a.example.org/")
+            self.assertNotIsInstance(failure.exception, fetch.FetchTimeout)
 
 
 class WebViewEntryTest(unittest.TestCase):

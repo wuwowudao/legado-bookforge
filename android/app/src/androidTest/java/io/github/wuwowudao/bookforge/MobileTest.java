@@ -9,6 +9,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.InputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.concurrent.FutureTask;
 import java.util.Scanner;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -103,6 +109,56 @@ public class MobileTest {
             eval(activity, "document.querySelector('[data-filter=timeout]').click(); $('native').click()");
             assertEquals("true", eval(activity, "$('includeFailed').checked"
                 + " && $('deviceExport').textContent.includes('（1）')"));
+        }
+    }
+
+    @Test public void webViewTimeoutAllowsNextRender() throws Exception {
+        WebEngine.init(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        try {
+            WebEngine.render("data:text/html,first", 2000, "", null, 30);
+            fail("Expected timeout");
+        } catch (java.util.concurrent.TimeoutException expected) {
+            assertTrue(expected.getMessage().contains("timed out"));
+        }
+        assertEquals("second", WebEngine.fetch("data:text/html,second", 10, "document.body.innerText"));
+        assertEquals("", WebEngine.fetch("data:text/html,empty", 10, "null"));
+    }
+
+    @Test public void samePhoneNgNeedsTwoSnapshotsAndFinalCounts() throws Exception {
+        String src = "{\"bookSourceName\":\"demo\",\"bookSourceUrl\":\"https://books.example.org/\",\"searchUrl\":\"/q\"";
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
+             ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            server.setSoTimeout(60000);
+            FutureTask<Integer> fixture = new FutureTask<>(() -> {
+                for (int ms : new int[]{0, 1200}) {
+                    try (Socket client = server.accept()) {
+                        client.setSoTimeout(5000);
+                        BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), "UTF-8"));
+                        assertEquals("GET /getBookSources HTTP/1.1", in.readLine());
+                        String line;
+                        while ((line = in.readLine()) != null && !line.isEmpty()) { }
+                        String json = "{\"isSuccess\":true,\"data\":[" + src + ",\"respondTime\":" + ms + "}]}";
+                        byte[] data = json.getBytes("UTF-8");
+                        String headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                + data.length + "\r\nConnection: close\r\n\r\n";
+                        client.getOutputStream().write(headers.getBytes("US-ASCII"));
+                        client.getOutputStream().write(data);
+                    }
+                }
+                return 2;
+            });
+            new Thread(fixture).start();
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();append([{input:" + src + "}}],'demo');"
+                    + "$('native').click();$('connectNg').click();$('ngPort').value='" + server.getLocalPort()
+                    + "';$('ngAction').click()");
+            waitFor(activity, "!$('ngCounts').hidden && !$('ngAction').disabled");
+            assertEquals("true", eval(activity, "$('ngPassed').value=2;$('ngFailed').value=0;"
+                    + "$('ngBlocked').value=0;$('ngAction').click();"
+                    + "$('deviceError').textContent.includes('之和') && rows[0].status==='pending'"));
+            eval(activity, "$('ngPassed').value=1;$('ngAction').click()");
+            waitFor(activity, "rows[0].status==='passed' && !!rows[0].deviceAt && !document.querySelector('dialog').open");
+            assertEquals(Integer.valueOf(2), fixture.get(5, TimeUnit.SECONDS));
         }
     }
 
