@@ -68,6 +68,8 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
 token = current.set(Session(home, "", False))
 try:
     assert calculate("result.trim()", "  春  ") == "春"
+    page = '<script>window.__NUXT__=(function(a){return {data:[{title:a}]}}("示例"));</script>'
+    assert calculate("eval(result.match(/__NUXT__[^<]*/)[0]);__NUXT__.data[0].title", page) == "示例"
     assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
 finally:
     current.reset(token)

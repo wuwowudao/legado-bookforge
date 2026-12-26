@@ -21,7 +21,15 @@ from expressions import (
     transformation,
     value,
 )
-from fetch import FetchTimeout, Problem, Reader, Request, WebViewUnavailable, clean
+from fetch import (
+    FetchTimeout,
+    HTTPStatusProblem,
+    Problem,
+    Reader,
+    Request,
+    WebViewUnavailable,
+    clean,
+)
 from media import detect_media
 from requests_legacy import (
     decode_rules,
@@ -174,7 +182,7 @@ BOOK = ("bookList", "name", "bookUrl")
 TOC = ("chapterList", "chapterName", "chapterUrl")
 
 
-def links(page, rule, names, single=True):
+def links(page, rule, names, single=True, *, skip_book=None):
     base, doc = page
     rows = select(doc, rule[names[0]])
     if rule.get("reverse"):
@@ -208,7 +216,10 @@ def links(page, rule, names, single=True):
             current.get().env["chapter"]["vip"] = value(
                 row, rule["isVip"]
             ).lower() not in ("", "false", "0", "null")
-        result.append((name, clean(urljoin(base, href)) if href else base))
+        address = clean(urljoin(base, href)) if href else base
+        if skip_book and address == skip_book:
+            continue
+        result.append((name, address))
         # A second chapter URL is only needed by Legado's multi-page reader.
         if single:
             break
@@ -511,7 +522,7 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         pattern = string(source, "bookUrlPattern")
         direct = ctx["mode"] == "搜索" and matches_detail_url(base, pattern)
         books = (
-            links(page, parsed, BOOK)
+            links(page, parsed, BOOK, skip_book=ctx.get("skip_book"))
             if not direct and {"bookList", "name"} <= parsed.keys()
             else []
         )
@@ -541,7 +552,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 if title:
                     return (title, base), f"入口返回详情页 · 《{title}》"
             raise Mismatch("书籍列表为空")
-        return books[0], f"首本《{books[0][0]}》"
+        prefix = "首本正文 HTTP 404，改验" if ctx.get("skip_book") else "首本"
+        return books[0], f"{prefix}《{books[0][0]}》"
     if stage == 1:
         root = info_root(doc, parsed)
         title = value(root, parsed["name"]) if "name" in parsed else ""
@@ -739,11 +751,18 @@ def execute(source, key, read, ctx, opts):
             ):
                 page = previous_page
             else:
-                dest, doc = read(
-                    target
-                    if target.headers or target.body is not None or target.web_view
-                    else target.url
-                )
+                try:
+                    dest, doc = read(
+                        target
+                        if target.headers or target.body is not None or target.web_view
+                        else target.url
+                    )
+                except HTTPStatusProblem as exc:
+                    # Only a missing chapter GET qualifies. Do not resample on
+                    # login, throttling, script failures, or nested requests.
+                    if stage == 3 and exc.status == 404 and target.method == "GET":
+                        ctx["missing_chapter"] = True
+                    raise
                 page = dest, document(doc)
             previous_page = page
             set_page(*page)
@@ -784,9 +803,10 @@ def execute(source, key, read, ctx, opts):
         )
 
 
-def branch(source, key, read, mode, opts, repair, changes, patch):
+def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=None):
     ctx = {
         "mode": mode,
+        "skip_book": skip_book,
         "steps": [],
         "changes": changes,
         "patch": patch,
@@ -847,6 +867,37 @@ def branch(source, key, read, mode, opts, repair, changes, patch):
         )
     finally:
         current.reset(token)
+    # A removed book on a rotating discovery list does not establish whether
+    # the source still works. Try one distinct listing within the same Reader's
+    # deadline. Keep the first 404 visible even when the new sample succeeds.
+    if (
+        mode == "发现"
+        and session.independent
+        and not skip_book
+        and ctx.get("method") == "GET"
+        and ctx.get("missing_chapter")
+    ):
+        first_url = session.env["book"].get("bookUrl")
+        if first_url:
+            other = branch(
+                source,
+                key,
+                read,
+                mode,
+                opts,
+                False,
+                changes,
+                patch,
+                skip_book=first_url,
+            )
+            if other["status"] == "passed" and not other.get("linkOnly"):
+                other["resampled"] = True
+                other["firstSample"] = {"stage": "正文", "httpStatus": 404}
+                other["steps"][-1]["note"] += " · 发现首本正文 HTTP 404，换书后通过"
+                return other
+            if other.get("tag") in ("校验超时", "HTTP 429", "HTTP 503"):
+                other["firstSample"] = {"stage": "正文", "httpStatus": 404}
+                return other
     ctx["features"] = sorted(session.features)
     return {
         k: v

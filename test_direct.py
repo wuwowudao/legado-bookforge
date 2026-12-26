@@ -97,6 +97,94 @@ class DirectTest(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 check_script(code)
 
+    def test_literal_page_offset_needs_no_script_library(self):
+        from rule_context import expand
+
+        ctx = current.get()
+        ctx.oversized_library = True
+        self.assertEqual(expand("/?start={{ (page - 1) * 10 }}"), "/?start=0")
+        ctx.env["page"] = 4
+        self.assertEqual(expand("{{page-1}}:{{(page-1)*25}}"), "3:75")
+        for raw in ("{{(page-1)*pageSize}}", "{{page-1+load()}}"):
+            with self.assertRaises(Unsupported):
+                expand(raw)
+
+    def test_title_removal_preserves_regex_semantics_on_long_chapters(self):
+        from expressions import substitute, transformation
+
+        env = current.get().env
+        env["book"].update(name="春(上).", author="")
+        env["chapter"]["title"] = "第一章"
+        rule = transformation(
+            ".*{{book.name}}.*|.*{{book.author}}.*|.*{{chapter.title}}.*|本章未完.*"
+        )
+        body = (
+            "春(上).一二\n引言第一章：开始\n"
+            + "甲" * 190000
+            + "本章未完，请翻页\n下一页"
+        )
+        self.assertEqual(substitute(body, rule), "\n\n" + "甲" * 190000 + "\n下一页")
+        self.assertEqual(substitute("春上集\n第二章", rule), "春上集\n第二章")
+        self.assertEqual(
+            substitute("第一章\n" * 10001, rule), "\n" * 10000 + "第一章\n"
+        )
+        regular = transformation(".*{{chapter.title}}.*|第[二三]章")
+        self.assertEqual(substitute("第二章开始", regular), "开始")
+
+    def test_missing_discovery_chapter_may_use_one_distinct_book(self):
+        from fetch import HTTPStatusProblem
+
+        source = {
+            **self.source,
+            "exploreUrl": "/pick",
+            "ruleExplore": self.source["ruleSearch"],
+        }
+        self.pages[HOME + "pick"] = (
+            '<div class="book-list"><a href="/old/1">甲</a><a href="/old/1">重复</a>'
+            '<a href="/novel/1">乙</a><a href="/unused/1">丙</a></div>'
+        )
+        self.pages[HOME + "old/1"] = DETAIL
+        code = 404
+
+        def read(url):
+            if url == HOME + "old/a":
+                raise HTTPStatusProblem(code)
+            return self.read(url)
+
+        def verify_pick(independent=True):
+            self.calls.clear()
+            return verify(
+                source,
+                reader=read,
+                options={"independent": independent, "search": False},
+            )
+
+        result = verify_pick()
+        self.assertEqual(result["status"], "passed")
+        self.assertIn("换书后通过", result["steps"][-1]["note"])
+        self.assertEqual(result["branches"][0]["firstSample"]["httpStatus"], 404)
+        self.assertIn(HOME + "novel/a", self.calls)
+        self.assertNotIn(HOME + "unused/1", self.calls)
+        self.assertEqual(verify_pick(False)["status"], "failed")
+        for code in (401, 403, 405, 429, 503):
+            self.assertEqual(verify_pick()["status"], "failed")
+            self.assertNotIn(HOME + "novel/1", self.calls)
+        code = 404
+        self.pages[HOME + "novel/a"] = "<p>没有正文</p>"
+        self.assertEqual(verify_pick()["status"], "failed")
+        self.assertNotIn(HOME + "unused/1", self.calls)
+
+    def test_quoted_next_content_url_on_large_pages(self):
+        from expressions import substitute, transformation
+
+        page = "busy='" + "ab/cd/" * 4000 + "';\n"
+        rule = transformation(r"'.+\/(.+_\d+.html)';##$1###")
+        self.assertEqual(substitute(page, rule), "")
+        self.assertEqual(
+            substitute(page + "var p='/novel/12_2.html';", rule), "12_2.html"
+        )
+        self.assertEqual(substitute(page + "var p='/novel/12_2.html'\n;", rule), "")
+
     def test_order_is_only_a_permutation(self):
         js = "var src=result;result=[0,1];eval(src.match(/originalOrder = (.*?);/)[1])"
         self.assertEqual(calculate(js, "originalOrder = [1,0];"), [1, 0])
@@ -110,6 +198,32 @@ class DirectTest(unittest.TestCase):
         for raw in ("Array(9999)", "x()", "document.body"):
             with self.assertRaises(ValueError):
                 _nuxt(literal.replace("Array(1)", raw))
+
+    def test_read_only_nuxt_path_does_not_send_the_page_to_js(self):
+        from unittest.mock import patch
+
+        literal = '(function(a,b){b[0]=a;return {data:[{items:b}]}}("春",Array(1)));'
+        page = (
+            "<p>"
+            + "甲" * 900000
+            + "</p><script>window.__NUXT__="
+            + literal
+            + "</script>"
+        )
+        init = "eval(result.match(/__NUXT__[^<]*/)[0]);"
+        with patch(
+            "rule_context._run_worker", side_effect=AssertionError("unexpected JS")
+        ):
+            self.assertEqual(calculate(init + "__NUXT__.data[0].items[0]", page), "春")
+            toc = calculate("a=" + init + "result=JSON.stringify(__NUXT__);", page)
+            self.assertEqual(json.loads(toc), {"data": [{"items": ["春"]}]})
+            with self.assertRaises(Unsupported):
+                calculate(init + "__NUXT__.data[2].name", page)
+            with self.assertRaises(Unsupported):
+                calculate(init + "__NUXT__.data[0]", page.replace("Array(1)", "run()"))
+        self.assertEqual(
+            calculate(init + "__NUXT__.data[0].items[0]+'风'", page[900007:]), "春风"
+        )
 
     def test_field_is_data(self):
         parsed = parse("@js:'id='+{{$.id}}", True)

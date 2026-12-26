@@ -750,7 +750,7 @@ function summary(r) {
       r.branches
         .map(
           (b) =>
-            b.mode + " · " + (b.book ? "《" + b.book + "》" : states[b.status]),
+            b.mode + (b.resampled ? " · 换书后通过" : "") + " · " + (b.book ? "《" + b.book + "》" : states[b.status]),
         )
         .join(" / ") +
       (r.branches.some((b) => b.linkOnly) ? " · 未请求正文" : "") +

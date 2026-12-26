@@ -20,6 +20,12 @@ class Problem(ValueError):
     pass
 
 
+class HTTPStatusProblem(Problem):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"网站返回 HTTP {status}，请检查链接或稍后重试")
+
+
 class FetchTimeout(Problem):
     pass
 
@@ -252,7 +258,7 @@ def _download_at(request, end, p, proxy, ip):
                 )
                 return Request(dest, body, headers), None
             if r.status != 200:
-                raise Problem(f"网站返回 HTTP {r.status}，请检查链接或稍后重试")
+                raise HTTPStatusProblem(r.status)
             ctype = r.headers.get("content-type", "")
             if (
                 ctype

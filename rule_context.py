@@ -94,6 +94,9 @@ _VALUE_ADAPTERS = {
 }
 
 
+_NUXT_INIT = "(globalThis.__NUXT__=__bfLiteral(result.match(/__NUXT__[^<]*/)[0]))"
+
+
 def adapt_script(script):
     # A few category lists omit the parentheses around destructured arguments.
     script = re.sub(
@@ -152,7 +155,7 @@ def adapt_script(script):
     script = script.replace("eval(getHeaders(source))", "__bfLiteral(source.header)")
     script = script.replace(
         "eval(result.match(/__NUXT__[^<]*/)[0])",
-        "(globalThis.__NUXT__=__bfLiteral(result.match(/__NUXT__[^<]*/)[0]))",
+        _NUXT_INIT,
     )
     if "originalOrder" in script:
         script = script.replace(
@@ -672,6 +675,43 @@ def _host_value(ctx, request, root):
     raise Unsupported("脚本请求了不支持的宿主调用")
 
 
+_NUXT_READ = re.compile(
+    r"(?:a\s*=\s*)?"
+    + re.escape(_NUXT_INIT)
+    + r"\s*;\s*(?:(?:result\s*=\s*)?JSON\.stringify\(__NUXT__\)"
+    + r"|__NUXT__((?:\.[a-zA-Z_$][\w$]{0,79}|\[(?:0|[1-9][0-9]{0,4})\]){1,12}))"
+)
+
+
+def _read_nuxt(code, page):
+    """Return a literal field or a serialized snapshot, never run page code."""
+    if _NUXT_INIT not in code or not isinstance(page, str):
+        return None
+    rule = _NUXT_READ.fullmatch(code)
+    if not rule:
+        return None
+    block = re.search(r"__NUXT__[^<]*", page)
+    if not block:
+        raise Unsupported("页面中没有可直接解析的 Nuxt 数据")
+    data = _host_value(None, {"kind": "literal", "payload": block[0]}, None)
+    if rule[1]:
+        for key, index in re.findall(r"\.([\w$]+)|\[([0-9]+)\]", rule[1]):
+            if key and isinstance(data, dict) and key in data:
+                data = data[key]
+            elif index and isinstance(data, list) and int(index) < len(data):
+                data = data[int(index)]
+            else:
+                raise Unsupported("Nuxt 页面缺少规则所需字段")
+        if data is None:
+            return ""
+    else:
+        data = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if len(json.dumps(data, ensure_ascii=False, separators=(",", ":"))) > 1_100_000:
+        raise Unsupported("Nuxt 规则提取结果过大")
+    feature("Nuxt 静态字段")
+    return data
+
+
 def calculate(script, result="", *, root=None, rows=None):
     script = adapt_script(script)
     check_script(script)
@@ -695,6 +735,10 @@ def calculate(script, result="", *, root=None, rows=None):
     ctx.js_count += 1
     if ctx.js_count > 150:
         raise Unsupported("单入口脚本次数超过上限")
+    if not ctx.js_lib and rows is None:
+        literal = _read_nuxt(code, result)
+        if literal is not None:
+            return literal
     if ctx.js_lib:
         check_script(ctx.js_lib, library=True)
         feature("脚本库")
@@ -807,6 +851,19 @@ def expand(raw, lookup=None, encode=None, static=False, address=False):
             return "1" if static else as_text(calculate(expr))
         elif expr in ("page", "key", "key2", "baseUrl"):
             val = ctx.env[expr]
+        elif (
+            type(ctx.env.get("page")) is int
+            and 0 < ctx.env["page"] <= 1_000_000
+            and (
+                offset := re.fullmatch(
+                    r"(?:page\s*-\s*1|\(\s*page\s*-\s*1\s*\)\s*\*\s*([1-9][0-9]{0,4}))",
+                    expr,
+                )
+            )
+        ):
+            # This common zero-based offset depends only on the current page.
+            # It needs neither a JS runtime nor the source's optional library.
+            val = (ctx.env["page"] - 1) * int(offset[1] or "1")
         elif expr in ("source.key", "source.getKey()", "source.bookSourceUrl"):
             val = ctx.base
         elif expr.startswith(("chapter.", "book.")) and re.fullmatch(r"\w+\.\w+", expr):

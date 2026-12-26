@@ -112,10 +112,53 @@ def compile_regex(pat):
         raise Unsupported("无法解析正则表达式") from None
 
 
+def _strip_title_lines(text, pattern):
+    """Linear equivalent of repeated .*{{title}}.* alternatives on long lines."""
+    if not pattern.startswith(".*{{") or not current.get():
+        return None
+    parts = pattern.split("|")
+    if len(parts) > 8 or text.count("\n") > 20000:
+        return None
+    values = []
+    tail = None
+    for i, part in enumerate(parts):
+        marker = re.fullmatch(
+            r"\.\*(\{\{(?:book\.(?:name|author)|chapter\.title|title)\}\})\.\*", part
+        )
+        if marker:
+            name = expand(marker[1])
+            if "\n" in name or len(name) > 512:
+                return None
+            if name:
+                values.append(name)
+        elif i == len(parts) - 1 and re.fullmatch(r"[一-鿿a-zA-Z0-9]{1,50}\.\*", part):
+            tail = part[:-2]
+        else:
+            return None
+    # A missing field expands to a never-matching expression, not an empty string.
+    lines = text.split("\n")
+    count = 0
+    for i, line in enumerate(lines):
+        if any(name in line for name in values):
+            lines[i] = ""
+        elif tail and tail in line:
+            lines[i] = line.partition(tail)[0]
+        else:
+            continue
+        count += 1
+        if count == 10000:
+            break
+    return "\n".join(lines)
+
+
 def substitute(text, rule):
     if not rule:
         return text
     pattern, repl, only_first = rule
+    if not repl and not only_first:
+        stripped = _strip_title_lines(text, pattern)
+        if stripped is not None:
+            return stripped
     if "{{" in pattern:
         pattern = expand(pattern, encode=lambda v: regex.escape(v) if v else "(?!)")
     if "{{" in repl:
@@ -133,6 +176,15 @@ def substitute(text, rule):
                 pattern = r"(?!)()" + pattern[len(prefix) + len(marker[1]) :]
             else:
                 pattern = r"\G" + pattern
+    # A quoted next-page URL cannot span lines. Filter on its required
+    # suffix before doing a potentially quadratic search over embedded data.
+    if only_first and len(text) > 4096 and text.count("\n") <= 20000:
+        quoted = re.fullmatch(
+            r"""(['"])\.\+\\?/\(\.\+_\\d\+\\?\.([A-Za-z]{1,8})\)\1(;?)""", pattern
+        )
+        if quoted:
+            suffix = quoted[2] + quoted[1] + quoted[3]
+            text = "\n".join(line for line in text.split("\n") if suffix in line)
     matcher = compile_regex(pattern)
     if not repl and only_first:
         try:
