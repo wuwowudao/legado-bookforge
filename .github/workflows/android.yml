@@ -29,7 +29,10 @@ jobs:
           python-version: '3.13'
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: 构建 APK 和仪器测试
-        run: cd android && ./gradlew -PtestPreview :app:assembleRelease :app:assemblePreview :app:assemblePreviewAndroidTest
+        run: |
+          cd android
+          ./gradlew -PtestPreview :app:assembleRelease :app:assemblePreview :app:assemblePreviewAndroidTest
+          sha256sum app/build/outputs/apk/preview/app-preview.apk > preview-before.sha256
       - name: 开启模拟器硬件加速
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -43,13 +46,29 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest
+          script: |
+            adb shell getconf PAGE_SIZE
+            cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest
+      - name: 在 Android 15 的 16 KiB 页模拟器中复查同一安装包
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis_ps16k
+          avd-name: bookforge16k
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb shell getconf PAGE_SIZE
+            cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest --rerun
       - name: 核对测试包签名和包名
         shell: bash
         run: |
           set -euo pipefail
+          (cd android && sha256sum -c preview-before.sha256)
           cd android/app/build/outputs/apk/preview
           tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -c -P 16 4 app-preview.apk
           "$tools/apksigner" verify --verbose --print-certs app-preview.apk
           "$tools/aapt" dump badging app-preview.apk > badging.txt
           grep -F "package: name='io.github.wuwowudao.bookforge.preview'" badging.txt

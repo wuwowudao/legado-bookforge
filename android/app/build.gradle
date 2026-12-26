@@ -43,7 +43,9 @@ chaquopy {
             install "urllib3==2.8.1"
             install "certifi==2026.11.20"
             install "regex==2024.9.11"
-            install "lxml==5.3.0"
+            // The Android libxml2 and libxslt wheels still require 4 KiB pages.
+            install "elementpath==5.1.4"
+            install "html5lib==1.1"
             install "jsonpath-ng==1.18.0"
             install "json5==0.17.3"
             install "opencc-python-reimplemented==0.1.7"

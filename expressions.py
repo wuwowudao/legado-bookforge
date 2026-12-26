@@ -4,6 +4,7 @@ from copy import copy
 import itertools
 import json
 import re
+import sys
 from functools import lru_cache
 
 import regex
@@ -11,7 +12,6 @@ import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
 from jsonpath_ng.exceptions import JSONPathError
 from jsonpath_ng.ext import parse as compile_jsonpath
-from lxml import etree, html
 from opencc import OpenCC
 
 from engine import label
@@ -26,6 +26,40 @@ from rule_context import (
     expand,
     feature,
 )
+
+
+if hasattr(sys, "getandroidapilevel") or sys.platform == "android":
+    from mobile_xpath import (
+        XPathElement,
+        XPathError,
+        compile_xpath,
+        xpath_html,
+        xpath_text,
+        xpath_values,
+    )
+else:
+    from lxml import etree, html
+
+    XPathElement = etree._Element
+    XPathError = etree.LxmlError
+
+    def compile_xpath(expr):
+        return etree.XPath(expr, smart_strings=False, regexp=False)
+
+    def xpath_html(node):
+        return etree.tostring(node, encoding="unicode", method="html")
+
+    def xpath_text(node):
+        return node.text_content()
+
+    def xpath_values(query, root, limit):
+        if not isinstance(root, XPathElement):
+            root = html.fromstring(
+                root.encode("utf-8"),
+                parser=html.HTMLParser(no_network=True, encoding="utf-8"),
+            )
+        result = query(root)
+        return result[:limit] if isinstance(result, list) else [result]
 
 
 @lru_cache(1)
@@ -171,8 +205,8 @@ def xpath(expr):
     ):
         raise Unsupported("超出支持范围的 XPath")
     try:
-        return etree.XPath(expr, smart_strings=False, regexp=False)
-    except (ValueError, etree.XPathError):
+        return compile_xpath(expr)
+    except (ValueError, XPathError, RecursionError):
         raise Unsupported("无法解析 XPath") from None
 
 
@@ -188,8 +222,8 @@ def json_data(root):
 def raw_text(root):
     if isinstance(root, Tag):
         return root.__dict__.get("_source_text") or str(root)
-    if isinstance(root, etree._Element):
-        return etree.tostring(root, encoding="unicode", method="html")
+    if isinstance(root, XPathElement):
+        return xpath_html(root)
     return as_text(root)
 
 
@@ -353,7 +387,7 @@ def css_eval(root, node, limit):
         if re.fullmatch(r"[\w.\[\]-]+", path):
             return evaluate(root, ("json", json_path("$." + path)), limit)
         return []
-    if isinstance(root, etree._Element):
+    if isinstance(root, XPathElement):
         root = script_row(raw_text(root))
     if not isinstance(root, Tag):
         return [root] if attr in ("text", "html", "all") and not chain else []
@@ -601,8 +635,8 @@ def parse(raw, field=False, depth=0):
 def plain(v):
     if isinstance(v, Tag):
         return label(v)
-    if isinstance(v, etree._Element):
-        return v.text_content()
+    if isinstance(v, XPathElement):
+        return xpath_text(v)
     return as_text(v)
 
 
@@ -649,7 +683,7 @@ def script_query(root, payload):
 
         nodes = select(root, parse(query), limit=40 if method == "getElement" else 3000)
         nodes = [
-            script_row(raw_text(x)) if isinstance(x, etree._Element) else x
+            script_row(raw_text(x)) if isinstance(x, XPathElement) else x
             for x in nodes
         ]
         if not all(isinstance(node, Tag) for node in nodes):
@@ -723,17 +757,9 @@ def evaluate(root, node, limit=3000):
         return [raw_text(x) for x in evaluate(root, node[1], limit)]
     if typ == "xpath":
         try:
-            tree = (
-                root
-                if isinstance(root, etree._Element)
-                else html.fromstring(
-                    raw_text(root).encode("utf-8"),
-                    parser=html.HTMLParser(no_network=True, encoding="utf-8"),
-                )
-            )
-            result = node[1](tree)
-            return result[:limit] if isinstance(result, list) else [result]
-        except (ValueError, TypeError, etree.LxmlError):
+            source = root if isinstance(root, XPathElement) else raw_text(root)
+            return xpath_values(node[1], source, limit)
+        except (ValueError, TypeError, XPathError, RecursionError):
             raise Unsupported("XPath 求值失败") from None
     if typ == "literal":
         return [node[1]]
@@ -761,7 +787,7 @@ def evaluate(root, node, limit=3000):
         elif node[1]:
             rows = evaluate(root, node[1])
             inp = [
-                raw_text(r) if isinstance(r, (Tag, etree._Element)) else r for r in rows
+                raw_text(r) if isinstance(r, (Tag, XPathElement)) else r for r in rows
             ]
         else:
             inp = root if isinstance(root, list) and not node[4] else raw_text(root)

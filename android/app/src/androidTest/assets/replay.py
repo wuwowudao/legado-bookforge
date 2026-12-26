@@ -3,7 +3,7 @@ import json
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
-from lxml import html
+from expressions import evaluate, parse, raw_text, value
 from opencc import OpenCC
 
 from mobile_engine import dispatch
@@ -26,7 +26,14 @@ def run(action, **data):
     return json.loads(dispatch(action, json.dumps(data)))
 
 assert loose_object("{name: '春',}")["name"] == "春"
-assert html.fromstring(pages[home]).xpath("//a/text()") == ["春天"]
+assert evaluate(pages[home], parse("//a/text()")) == ["春天"]
+chapters = evaluate(pages[home + "novel/1"], parse('//div[@class="chapters"]/a'))
+assert len(chapters) == 2
+assert value(chapters[0], parse("./@href", True)) == "a"
+assert value(chapters[0], parse("./text()", True)) == "第一章"
+assert evaluate(chapters[0], parse("./following-sibling::a/@href")) == ["b"]
+assert 'href="a"' in raw_text(chapters[0])
+assert value(chapters[1], parse("a@href", True)) == "b"
 assert OpenCC("t2s").convert("書") == "书"
 with patch("engine.Reader", return_value=read_page), patch("verification.Reader", return_value=read_page):
     made = run("make", url=home)
