@@ -84,6 +84,9 @@ window.bookforgeNgReview = (selected, apply, error) => {
   const action = get("ngAction"), hint = get("ngHint"), reset = get("ngReset");
   const params = [get("ngPort"), get("ngSeconds")];
   const counts = [get("ngPassed"), get("ngFailed"), get("ngBlocked")];
+  for (const input of [...params, ...counts]) {
+    input.oninput = () => { error.textContent = ""; };
+  }
   let before = null, matched = [];
   reset.onclick = () => {
     before = null;
@@ -142,7 +145,7 @@ window.bookforgeNgReview = (selected, apply, error) => {
     } catch (e) {
       if (controller.signal.aborted) return;
       error.textContent = e.message === "HTTP 413"
-        ? "所选书源超过 8 MiB，请缩小筛选范围。"
+        ? "所选书源超过 12 MiB，请缩小筛选范围。"
         : "无法读取 NG，请检查 Web 服务和端口后重试。";
     } finally {
       if (action.isConnected && modal.open) {

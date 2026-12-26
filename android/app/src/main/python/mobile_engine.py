@@ -49,7 +49,7 @@ def dispatch(endpoint, payload):
     if endpoint == "ng-local":
         from ng_local import review
 
-        if len(payload.encode()) > 8 * 1024 * 1024:
+        if len(payload.encode()) > 12 * 1024 * 1024:
             raise Problem("复检书源过多，请缩小范围")
         result = review(json.loads(payload))
     elif endpoint == "legado":

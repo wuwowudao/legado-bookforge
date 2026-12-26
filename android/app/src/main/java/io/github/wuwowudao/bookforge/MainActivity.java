@@ -155,7 +155,8 @@ public final class MainActivity extends Activity {
             }
             int id = msg.getInt("id");
             String payload = msg.getString("payload");
-            int maxBytes = ((endpoint.equals("legado") || endpoint.equals("ng-local")) ? 8 : 1) * 1024 * 1024;
+            int maxMiB = endpoint.equals("ng-local") ? 12 : endpoint.equals("legado") ? 8 : 1;
+            int maxBytes = maxMiB * 1024 * 1024;
             if (payload.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
                 reply.postMessage("{\"id\":" + id + ",\"error\":\"HTTP 413\"}");
                 return;

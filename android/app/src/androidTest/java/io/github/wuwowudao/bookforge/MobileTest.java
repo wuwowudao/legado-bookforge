@@ -124,6 +124,20 @@ public class MobileTest {
         assertEquals("", WebEngine.fetch("data:text/html,empty", 10, "null"));
     }
 
+    @Test public void ngBridgeLimitsAreInUtf8Bytes() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof window.bookforgeRequest === 'function'");
+            // Invalid input should reach the Python validator below the cap. No HTTP requests.
+            eval(activity, "window.checkLimit = n => bookforgeRequest('ng-local',"
+                    + "{port:0,seconds:180,sources:['书'.repeat(n*1024*1024)]})"
+                    + ".then(r=>r.error,e=>e.message);"
+                    + "checkLimit(3).then(v=>window.smallReply=v)");
+            waitFor(activity, "window.smallReply?.includes('端口')");
+            eval(activity, "checkLimit(4).then(v=>window.largeReply=v)");
+            waitFor(activity, "window.largeReply==='HTTP 413'");
+        }
+    }
+
     @Test public void samePhoneNgNeedsTwoSnapshotsAndFinalCounts() throws Exception {
         String src = "{\"bookSourceName\":\"demo\",\"bookSourceUrl\":\"https://books.example.org/\",\"searchUrl\":\"/q\"";
         try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
@@ -156,7 +170,9 @@ public class MobileTest {
             assertEquals("true", eval(activity, "$('ngPassed').value=2;$('ngFailed').value=0;"
                     + "$('ngBlocked').value=0;$('ngAction').click();"
                     + "$('deviceError').textContent.includes('之和') && rows[0].status==='pending'"));
-            eval(activity, "$('ngPassed').value=1;$('ngAction').click()");
+            assertEquals("true", eval(activity, "$('ngPassed').value=1;"
+                    + "$('ngPassed').dispatchEvent(new Event('input'));!$('deviceError').textContent"));
+            eval(activity, "$('ngAction').click()");
             waitFor(activity, "rows[0].status==='passed' && !!rows[0].deviceAt && !document.querySelector('dialog').open");
             assertEquals(Integer.valueOf(2), fixture.get(5, TimeUnit.SECONDS));
         }
