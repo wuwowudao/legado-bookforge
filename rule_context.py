@@ -9,7 +9,7 @@ import sys
 import secrets
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote, quote_plus, urlsplit
 
@@ -40,6 +40,7 @@ class Session:
     independent: bool = False
     oversized_library: bool = False
     local_helper: str = ""
+    source_headers: dict = field(default_factory=dict)
     selectors: tuple = ()
     reader: object = None
     mode: str = ""
@@ -449,6 +450,17 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
                 else "application/x-www-form-urlencoded",
             )
             request = Request(target, body.encode("utf-8"), tuple(fields.items()))
+    # The same allowlist and same-site boundary apply to in-rule requests.
+    if urlsplit(target).hostname == urlsplit(ctx.base).hostname and (
+        ctx.source_headers or extra
+    ):
+        from requests_legacy import headers
+
+        prepared = request if isinstance(request, Request) else Request(request)
+        supplied = headers(extra, ctx.base) if isinstance(extra, dict) else {}
+        merged = ctx.source_headers | dict(prepared.headers) | supplied
+        if merged:
+            request = replace(prepared, headers=tuple(merged.items()))
     reader = ctx.reader or Reader(timeout=20)
     try:
         dest, doc = reader(request)
@@ -629,7 +641,10 @@ def _host_value(ctx, request, root):
                 raise
             raise Unsupported("脚本查询格式错误") from None
     if kind in ("ajax", "connect"):
-        return _script_fetch(str(payload or ""), None, ctx, metadata=kind == "connect")
+        url, extra = json.loads(payload)
+        return _script_fetch(
+            str(url or ""), None, ctx, metadata=kind == "connect", extra=extra
+        )
     if kind == "post":
         url, body, metadata, extra = json.loads(payload)
         return _script_fetch(

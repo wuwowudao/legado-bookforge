@@ -1,5 +1,6 @@
 """Small, bounded public HTML reader. Every redirect is checked separately."""
 
+import base64
 import ipaddress
 import json
 import os
@@ -9,7 +10,7 @@ import sys
 import time
 import zlib
 from dataclasses import dataclass, replace
-from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
 import urllib3
 from bs4 import BeautifulSoup
@@ -84,15 +85,13 @@ PROXY_POOLS = (
 )
 
 
-def resolve(host):
+def _public_addresses(host):
     try:
         ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
     except OSError:
         raise Problem("域名解析失败，请核对网址") from None
     addresses = [ipaddress.ip_address(ip) for ip in ips]
-    if not addresses or any(
-        not ip.is_global or ip.is_multicast for ip in addresses
-    ):
+    if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
         for pool, label in PROXY_POOLS:
             if addresses and all(ip in pool for ip in addresses):
                 raise Problem(
@@ -100,7 +99,11 @@ def resolve(host):
                     "请关闭代理的 fake-ip 或为该域名设置直连后重试"
                 )
         raise Problem("禁止访问本机、内网和保留地址")
-    return ips[0]
+    return tuple(dict.fromkeys(ips))
+
+
+def resolve(host):
+    return _public_addresses(host)[0]
 
 
 def decode(data, ctype):
@@ -155,7 +158,7 @@ def download(request, end, addresses):
     proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
     if p.hostname not in addresses:
         try:
-            addresses[p.hostname] = resolve(p.hostname)
+            addresses[p.hostname] = _public_addresses(p.hostname)
         except Problem as exc:
             # Cloud proxy has its own DNS and private-network isolation.
             if not (
@@ -166,7 +169,32 @@ def download(request, end, addresses):
             ):
                 raise
             addresses[p.hostname] = None
-    ip = addresses[p.hostname]
+    resolved = addresses[p.hostname]
+    # Keep the DNS result pinned for this source. On dual-stack mobile
+    # networks one family may have no working route. Only retry a GET which
+    # couldn't establish a connection, never a read timeout or HTTP response.
+    candidates = resolved if isinstance(resolved, tuple) else (resolved,)
+    ip = candidates[0]
+    alternate = None
+    if not proxy and request.method == "GET":
+        alternate = next(
+            (addr for addr in candidates[1:] if (":" in addr) != (":" in ip)), None
+        )
+    try:
+        return _download_at(request, end, p, proxy, ip)
+    except urllib3.exceptions.ConnectTimeoutError:
+        if alternate is None or time.monotonic() >= end:
+            raise FetchTimeout("网站连接超时或无法建立连接") from None
+        try:
+            response = _download_at(request, end, p, proxy, alternate)
+        except urllib3.exceptions.ConnectTimeoutError:
+            raise FetchTimeout("两种网络地址均无法建立连接") from None
+        addresses[p.hostname] = (alternate, ip)
+        return response
+
+
+def _download_at(request, end, p, proxy, ip):
+    url = request.url
     if proxy:
         # Managed forward proxies enforce network policy and resolve the target.
         pool = urllib3.ProxyManager(proxy)
@@ -189,9 +217,9 @@ def download(request, end, addresses):
             target,
             body=request.body,
             headers={
+                "User-Agent": "BookSourceWorkshop/1.0",
                 **dict(request.headers),
                 "Host": p.netloc,
-                "User-Agent": "BookSourceWorkshop/1.0",
                 "Accept-Encoding": "identity",
             },
             preload_content=False,
@@ -221,8 +249,11 @@ def download(request, end, addresses):
                 and "html" not in ctype.lower()
                 and "text/plain" not in ctype.lower()
                 and "json" not in ctype.lower()
-                and ctype.split(";")[0].strip().lower() not in (
-                    "application/javascript", "text/javascript"
+                and ctype.split(";")[0].strip().lower()
+                not in (
+                    "application/javascript",
+                    "text/javascript",
+                    "application/x-javascript",
                 )
             ):
                 raise Problem("响应不是 HTML 或 JSON")
@@ -236,12 +267,60 @@ def download(request, end, addresses):
             return url, decode(bytes(data), ctype)
         finally:
             r.close()
+    except urllib3.exceptions.ConnectTimeoutError:
+        raise
+    except urllib3.exceptions.SSLError:
+        raise Problem("HTTPS 握手或证书校验失败") from None
     except urllib3.exceptions.TimeoutError:
         raise FetchTimeout("网站请求超时，请稍后重试") from None
     except urllib3.exceptions.HTTPError:
         raise Problem("网络连接失败，请检查站点和 HTTPS 证书") from None
     finally:
         pool.clear() if proxy else pool.close()
+
+
+# Some pages contain one inert Base64 HTML literal. Match the entire wrapper,
+# never evaluate page JavaScript, and never feed decoded text to a WebView.
+_HTML_LITERAL = re.compile(
+    r"""\s*(?:window\[['"]user_ip['"]\]\s*=\s*(?:''|"");\s*)?"""
+    r"""(?:var\s+)?html_b\s*=\s*(['"])([A-Za-z0-9+/]+={0,2})\1;\s*"""
+    r"""var\s+decodedHtml\s*=\s*decodeURIComponent\(escape\(atob\(html_b\)\)\);\s*"""
+    r"""document\.write(?:ln)?\(decodedHtml\);?\s*"""
+)
+
+
+def literal_page(doc):
+    scripts = doc.find_all("script", limit=2)
+    if len(scripts) != 1 or scripts[0].attrs or doc.get_text(strip=True):
+        return None
+    match = _HTML_LITERAL.fullmatch(scripts[0].string or "")
+    if not match or len(match[2]) > 3_000_000:
+        return None
+    try:
+        page = base64.b64decode(match[2], validate=True).decode("utf-8-sig")
+    except (UnicodeError, ValueError):
+        return None
+    return page if page.lstrip().startswith("<") else None
+
+
+_BOOK_DATA = re.compile(
+    r"""\s*dstr\s*=\s*(['"])([A-Za-z0-9+/]+={0,2})\1;\s*"""
+    r"""window\[['"]book_data['"]\]\s*=\s*JSON\.parse\(decodeURIComponent\(window\.atob\(dstr\)\)\);?\s*"""
+)
+
+
+def literal_book_data(text):
+    if len(text) > 3_000_000 or not (match := _BOOK_DATA.fullmatch(text)):
+        return None
+    try:
+        encoded = base64.b64decode(match[2], validate=True).decode("ascii")
+        decoded = unquote(encoded, errors="strict")
+        parsed = json.loads(decoded)
+        if isinstance(parsed, dict) and isinstance(parsed.get("chapter_list"), list):
+            return parsed
+    except (ValueError, RecursionError):
+        pass
+    return None
 
 
 class Reader:
@@ -273,6 +352,11 @@ class Reader:
             if time.monotonic() > self.end:
                 raise FetchTimeout("已达到单站时间上限")
             if html is not None:
+                if self.structured and "window.atob(dstr)" in html:
+                    data = literal_book_data(html)
+                    if data is not None:
+                        self.cache[start] = self.cache[request] = (url, data)
+                        return url, data
                 if self.structured and html.lstrip("\ufeff \r\n\t").startswith(
                     ("{", "[")
                 ):
@@ -284,6 +368,9 @@ class Reader:
                         pass
                 doc = BeautifulSoup(html, "html.parser")
                 if self.structured:
+                    if "atob(html_b)" in html and (literal := literal_page(doc)):
+                        html = literal
+                        doc = BeautifulSoup(html, "html.parser")
                     doc.__dict__["_source_text"] = html
                 if re.search(
                     "captcha|安全验证|人机验证|Just a moment",

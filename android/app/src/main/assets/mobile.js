@@ -157,3 +157,65 @@ window.bookforgeNgReview = (selected, apply, error) => {
     }
   };
 };
+
+// This is a separate export. Never include source JSON, URLs, script text,
+// response data or raw exception messages in a shareable diagnosis.
+window.bookforgeDiagnostics = async (selected, all) => {
+  const index = new Map(all.map((row, i) => [row, i + 1]));
+  const stage = s => ["搜索", "发现", "详情", "目录", "正文"].includes(s) ? s : "其他";
+  const status = s => ["passed", "failed", "unsupported"].includes(s) ? s : "unknown";
+  const number = n => Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  const cause = error => {
+    const http = /\bHTTP ([1-5]\d\d)\b/.exec(error);
+    if (http) return "HTTP " + http[1];
+    for (const [pattern, reason] of [
+      [/超时/, "超时"],
+      [/证书|握手/, "证书或握手失败"],
+      [/fake-ip|虚拟组网/, "代理地址"],
+      [/内网|保留地址/, "非公开地址"],
+      [/域名解析/, "域名解析"],
+      [/人机验证|验证码/, "人机验证"],
+      [/订阅|登录|注册|账户/, "账号或订阅限制"],
+      [/超长|过长|超过.*上限|超过.*MB/, "超出大小或调用限制"],
+      [/系统 WebView|沙箱/, "系统脚本沙箱"],
+      [/WebView/, "页面渲染"],
+      [/数据转换|字符编码/, "数据格式"],
+      [/动态执行|受限系统|缺少接口|隔离脚本|脚本库/, "脚本接口"],
+      [/脚本字段|未匹配|未取到|为空|没有可读|列表匹配|缺失/, "未提取到字段"],
+      [/公开搜索|POST/, "表单限制"],
+      [/本机引擎/, "本机引擎"],
+      [/连接|请求失败/, "网络或本机服务"],
+    ]) if (pattern.test(error)) return reason;
+    return "其他";
+  };
+  const snapshot = selected.map(row => ({
+    位置: index.get(row),
+    书源指纹: String(row.input.bookSourceUrl),
+    直检时间: number(row.directAt),
+    状态: status(row.status),
+    超时后复测: !!row.firstTimeout,
+    请求尝试: number(row.requestCount),
+    耗时毫秒: number(row.durationMs),
+    超时秒数: number(row.options?.timeout),
+    已完成步骤: number(row.completedSteps),
+    原因: row.error ? cause(row.error) : undefined,
+    步骤: (row.steps || []).map(step => ({
+      入口: stage(step.mode),
+      阶段: stage(step.stage),
+      状态: step.error ? status(step.status) : "passed",
+      原因: step.error ? cause(step.error) : undefined,
+    })),
+  }));
+  const env = await window.bookforgeRequest("environment");
+  for (const item of snapshot) {
+    const bytes = new TextEncoder().encode(item.书源指纹);
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    item.书源指纹 = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,"0")).join("");
+  }
+  const report = {
+    format: "bookforge-diagnostics-1",
+    导出环境: { 工坊: env.app, 安卓API: env.apiLevel, WebView: env.webView, 沙箱支持: env.sandbox },
+    直检结果: snapshot,
+  };
+  window.bookforgeSave("工坊排查报告-" + snapshot.length + ".json", JSON.stringify(report, null, 2));
+};

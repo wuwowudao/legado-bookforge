@@ -1,4 +1,5 @@
 """Exercise the actual packaged Python wheels on Android with offline HTML."""
+import base64
 import json
 from unittest.mock import patch
 
@@ -6,6 +7,7 @@ from bs4 import BeautifulSoup
 from expressions import evaluate, parse, raw_text, value
 from opencc import OpenCC
 
+from fetch import literal_page, literal_book_data
 from mobile_engine import dispatch
 from requests_legacy import loose_object
 from rule_codec import transform
@@ -29,6 +31,12 @@ def run(action, **data):
 codec = ["0123456789abcdef", "AES/CBC/PKCS7Padding", "0123456789abcdef"]
 encoded = transform(json.dumps(["encode", "春天", *codec]))
 assert transform(json.dumps(["decode", encoded, *codec])) == "春天"
+encoded_html = base64.b64encode("<h1>春天</h1>".encode()).decode()
+wrapper = ('<script>html_b="' + encoded_html + '";var decodedHtml=decodeURIComponent(escape(atob(html_b)));'
+           'document.writeln(decodedHtml);</script>')
+assert literal_page(BeautifulSoup(wrapper, "html.parser")) == "<h1>春天</h1>"
+payload = base64.b64encode(b'%7B%22chapter_list%22%3A%5B%5D%7D').decode()
+assert literal_book_data('dstr="' + payload + '";window["book_data"]=JSON.parse(decodeURIComponent(window.atob(dstr)));') == {"chapter_list":[]}
 assert loose_object("{name: '春',}")["name"] == "春"
 assert evaluate(pages[home], parse("//a/text()")) == ["春天"]
 chapters = evaluate(pages[home + "novel/1"], parse('//div[@class="chapters"]/a'))

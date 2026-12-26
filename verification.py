@@ -675,6 +675,7 @@ def execute(source, key, read, ctx, opts):
         scope.oversized_library = True
         lib = ""
     extra = headers(source.get("safeHeaders"), scope.base)
+    scope.source_headers = extra
     scope.env["safeHeaders"] = json.dumps(extra)
     # A JSON library manifest declares assets, it is not executable JS.
     # Use our local adapter solely for supported CryptoJS operations.
@@ -921,14 +922,12 @@ def verify(
         for mode in modes:
             part = branch(original, key, read, mode, opts, allow, changes, patch)
             results.append(part)
-            if part.get("tag") in (
-                "访问失败",
-                "HTTP 401",
-                "HTTP 403",
-                "HTTP 429",
-                "HTTP 503",
-            ):
-                break
+            if opts["independent"] and read is not None:
+                # Entry points may use different endpoints and rule groups.
+                # Respect throttling, service unavailability and the shared deadline.
+                if part.get("tag") in ("校验超时", "HTTP 429", "HTTP 503"):
+                    break
+                continue
             if part.get("tag") in (
                 "搜索链接规则为空",
                 "入口规则有误",

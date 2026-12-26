@@ -108,6 +108,34 @@ public class MobileTest {
         }
     }
 
+    @Test public void retryOnlyIssuesAndExportPrivateDiagnostics() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
+            eval(activity, "$('verify').click();"
+                + "append(['ok','bad','partial'].map(name=>({input:{bookSourceName:'privateName',"
+                + "bookSourceUrl:'https://'+name+'.example.org/',bookSourceComment:'privateComment'}})), '导入');"
+                + "['passed','failed','unsupported'].forEach((s,i)=>rows[i].status=s);"
+                + "window.requests=[];const native=window.bookforgeRequest;"
+                + "window.bookforgeRequest=async (ep,v)=>{if(ep==='environment')return native(ep);"
+                + "requests.push(ep==='check' && v.options.independent && !v.repair);"
+                + "return {status:'failed',error:'HTTP 403 privateError',steps:[{mode:'搜索',stage:'搜索',"
+                + "status:'failed',rule:'privateRule',error:'HTTP 403 privateError'}],direct:true,completedSteps:0}};"
+                + "window.bookforgeSave=(name,text)=>{window.reportData=text};render();$('retryIssues').click()");
+            waitFor(activity, "!busy && requests.length===2");
+            assertEquals("true", eval(activity, "requests.every(Boolean) && rows[0].status==='passed' && !rows[0].direct"));
+            eval(activity, "$('diagnostic').click()");
+            waitFor(activity, "!!window.reportData");
+            assertEquals("true", eval(activity, "(()=>{const report=JSON.parse(reportData);"
+                + "return report.导出环境.安卓API>0 && !!report.导出环境.工坊 && report.直检结果.length===2"
+                + " && report.直检结果[0].位置===2 && report.直检结果[1].书源指纹.length===64"
+                + " && report.直检结果[0].步骤[0].原因==='HTTP 403'"
+                + " && !/private|example[.]org/i.test(reportData)})()"));
+            eval(activity, "document.querySelector('[data-index=\"1\"]').click(); $('recheck').click()");
+            waitFor(activity, "!busy && requests.length===3");
+            assertEquals("true", eval(activity, "requests.every(Boolean)"));
+        }
+    }
+
     @Test public void retryTimeoutOnceAndOfferFailedForNativeCheck() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");

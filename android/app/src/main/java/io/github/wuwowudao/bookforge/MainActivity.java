@@ -154,6 +154,20 @@ public final class MainActivity extends Activity {
                 return;
             }
             int id = msg.getInt("id");
+            if (endpoint.equals("environment")) {
+                android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+                JSONObject info = new JSONObject()
+                        .put("apiLevel", Build.VERSION.SDK_INT)
+                        .put("webView", provider == null ? "unknown" : provider.versionName)
+                        .put("sandbox", androidx.javascriptengine.JavaScriptSandbox.isSupported());
+                try {
+                    info.put("app", getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
+                } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                    info.put("app", "unknown");
+                }
+                reply.postMessage(new JSONObject().put("id", id).put("result", info).toString());
+                return;
+            }
             String payload = msg.getString("payload");
             int maxMiB = endpoint.equals("ng-local") ? 12 : endpoint.equals("legado") ? 8 : 1;
             int maxBytes = maxMiB * 1024 * 1024;

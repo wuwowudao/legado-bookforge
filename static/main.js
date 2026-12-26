@@ -677,6 +677,9 @@ function exportable() {
     checking() ? ["passed", "fixed"].includes(r.status) : r.source,
   );
 }
+function hasIssue(row) {
+  return row.status === "failed" || row.status === "unsupported";
+}
 function toCheck(list) {
   const pending = list.filter((r) => r.status === "pending");
   // A generic web recheck should not erase a successful native receipt.
@@ -784,6 +787,13 @@ function render() {
   $("native").disabled = busy || importing;
   $("directCheck").disabled = busy || importing || !check || !current.length;
   $("directCheck").textContent = "工坊直检" + (check && current.length ? " (" + current.length + ")" : "");
+  const issues = check ? current.filter(hasIssue).length : 0;
+  $("retryIssues").hidden = !issues;
+  $("retryIssues").disabled = busy || importing || !issues;
+  $("retryIssues").textContent = "仅复测异常 (" + issues + ")";
+  const diagnostics = window.bookforgeDiagnostics && check && current.some(r => r.direct);
+  $("diagnosticPanel").hidden = !diagnostics;
+  $("diagnostic").disabled = busy || importing || !diagnostics;
   $("preflight").disabled =
     busy ||
     importing ||
@@ -912,7 +922,8 @@ $("list").onclick = (e) => {
       <p class="inputError"></p>
       <button id="applyEdit" class="outline">保存为待检</button>
      </details>
-     <button id="recheck" class="primary">${r.status === "pending" ? "检验此书源" : "重新检验"}</button>
+     <button id="recheck" class="primary">${r.direct ? "重新直检" : r.status === "pending" ? "检验此书源" : "重新检验"}</button>
+     ${!r.direct ? '<button id="directOne" class="outline">工坊直检此条</button>' : ""}
      ${rowState(r) === "failed" ? '<button id="repairOne" class="outline">修复并复检</button>' : ""}`,
   );
   const saveEdit = () => {
@@ -945,13 +956,14 @@ $("list").onclick = (e) => {
       render();
     }
   };
-  const checkOne = (repair) => {
+  const checkOne = (repair, direct = false) => {
     if (saveEdit()) {
       $("close").click();
-      batch([r], repair);
+      batch([r], repair, [], false, direct);
     }
   };
-  $("recheck").onclick = () => checkOne($("repair").checked);
+  $("recheck").onclick = () => checkOne(!r.direct && $("repair").checked, !!r.direct);
+  if ($("directOne")) $("directOne").onclick = () => checkOne(false, true);
   if ($("repairOne")) $("repairOne").onclick = () => checkOne(true);
 };
 
@@ -1461,6 +1473,8 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
           rules: [],
           error: timeout
             ? "请求超时，请稍后重试"
+            : e.message === "规则处理失败"
+              ? "本机引擎无法完成该条检验"
             : e.message === "HTTP 413"
               ? "单个书源的检验字段超过 1 MB"
               : "请求失败，请检查格式或服务状态",
@@ -1469,6 +1483,7 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
       if (progress.stopped) return;
       if (direct) {
         data.direct = true;
+        data.directAt = Date.now();
         data.completedSteps ??= 0;
       }
       if (progress.retrying) {
@@ -1549,6 +1564,19 @@ $("preflight").onclick = () =>
     true,
   );
 $("directCheck").onclick = () => batch(visible(), false, [], false, true);
+$("retryIssues").onclick = () => batch(visible().filter(hasIssue), false, [], false, true);
+$("diagnostic").onclick = async () => {
+  const selected = visible().filter(r => r.direct);
+  if (!selected.length || busy || importing || !window.bookforgeDiagnostics) return;
+  $("diagnostic").disabled = true;
+  try {
+    await window.bookforgeDiagnostics(selected, rows);
+  } catch {
+    toast("排查报告生成失败，可从检验结果导出普通报告");
+  } finally {
+    render();
+  }
+};
 $("checkStart").onclick = () => batch(toCheck(visible()), $("repair").checked);
 $("export").onclick = () => {
   const sources = exportable().map(outputSource);
@@ -1571,6 +1599,7 @@ $("report").onclick = () => {
     复测后通过: r.firstTimeout ? ["passed", "fixed"].includes(r.status) : undefined,
     仅规则预检: r.preflight,
     检验方式: r.direct ? "工坊直检" : r.deviceAt ? "客户端回执" : r.preflight ? "预检" : "常规检验",
+    直检时间: r.direct ? r.directAt : undefined,
     已完成步骤: r.completedSteps,
     请求次数: r.requestCount,
     需要客户端复核: r.direct ? undefined : Boolean(needsDevice(r)),

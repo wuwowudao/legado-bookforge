@@ -204,7 +204,9 @@ RUNTIME = r"""
         html: () => String(html), outerHtml: () => String(html),
       })};
 
-      const request = url => call("ajax", String(url || ""));
+      const getPayload = (url, headers) => toJSON([String(url || ""),
+        headers && typeof headers === "object" && !Array.isArray(headers) ? headers : null]);
+      const request = (url, headers) => call("ajax", getPayload(url, headers));
       const toNumChapter = title => {
         const match = /第([零〇一二两三四五六七八九十百千万0-9]{1,16})章/.exec(title);
         if (!match) return title;
@@ -234,7 +236,7 @@ RUNTIME = r"""
       let queryPage = null, queryRow = null;
       const query = (method, selector, page = queryPage) =>
         call("query", toJSON([method, String(selector), page]));
-      const connect = url => asResponse(call("connect", String(url)));
+      const connect = (url, headers) => asResponse(call("connect", getPayload(url, headers)));
       const asResponse = response => {
         const urlValue = () => response.url;
         return {
@@ -410,7 +412,7 @@ RUNTIME = r"""
         encodeURI: (s, charset = "UTF-8") => call("encode", toJSON([String(s), charset])),
         encodeURIComponent,
         put,
-        get: (key, ...args) => args.length ? connect(key) : /^https?:\/\//i.test(key) ? request(key) : get(key),
+        get: (key, ...args) => args.length ? connect(key, args[0]) : /^https?:\/\//i.test(key) ? request(key) : get(key),
         ajax: request, ajaxAll: urls => Array.from(urls, connect), connect,
         post: (url, body, ...args) => {
           const value = call("post", toJSON([String(url || ""), String(body ?? ""), !!args.length, args[0]]));
