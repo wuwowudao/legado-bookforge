@@ -7,7 +7,7 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="io.github.wuwowudao.bookforge.MainActivity"
-            android:targetPackage="@string/shortcut_package">
+            android:targetPackage="io.github.wuwowudao.bookforge">
             <extra android:name="nativeCheck" android:value="true" />
         </intent>
     </shortcut>
