@@ -773,7 +773,7 @@ def calculate(script, result="", *, root=None, rows=None):
     )[:8]
     net_calls = 0
     deadline = time.monotonic() + HOST_TIMEOUT
-    for _ in range(MAX_HOST_CALLS + 1):
+    for calls in range(MAX_HOST_CALLS + 1):
         job = {
             "script": body,
             "input": result,
@@ -795,8 +795,12 @@ def calculate(script, result="", *, root=None, rows=None):
             key = str(request.get("kind")) + "\u0000" + str(request.get("payload"))
             if key in host:
                 raise Unsupported("脚本次数异常")
+            # The extra worker pass may return a final value, but it must
+            # never issue a host call whose result the script cannot use.
+            if calls >= MAX_HOST_CALLS:
+                raise Unsupported("脚本调用接口的次数超过上限")
             if time.monotonic() > deadline:
-                raise Unsupported("脚本请求过多或超时")
+                raise FetchTimeout("脚本等待接口响应超时")
             if request.get("kind") in ("ajax", "connect", "post", "webView"):
                 net_calls += 1
                 if net_calls > MAX_NET_CALLS:
@@ -815,7 +819,7 @@ def calculate(script, result="", *, root=None, rows=None):
             raise Unsupported("脚本变量超出上限")
         ctx.variables = variables
         return out
-    raise Unsupported("脚本请求过多或超时")
+    raise Unsupported("脚本调用接口的次数超过上限")
 
 
 def as_text(v):

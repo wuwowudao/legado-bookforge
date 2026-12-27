@@ -121,6 +121,7 @@ def _strip_literal_lines(text, pattern):
         return None
     values = []
     tail = None
+    pair = None
     for part in parts:
         marker = re.fullmatch(
             r"\.\*(\{\{(?:book\.(?:name|author)|chapter\.title|title)\}\})\.\*", part
@@ -133,8 +134,16 @@ def _strip_literal_lines(text, pattern):
                 values.append(name)
         elif re.fullmatch(r"\.\*[一-鿿a-zA-Z0-9 <>/_=-]{1,50}\.\*", part):
             values.append(part[2:-2])
-        elif tail is None and re.fullmatch(r"[一-鿿a-zA-Z0-9 <>/_=-]{1,50}\.\*", part):
-            tail = part[:-2]
+        elif tail is None and re.fullmatch(
+            r"(?:[一-鿿a-zA-Z0-9 <>/_=-]{1,50}|\\<)\.\*", part
+        ):
+            tail = part[:-2].replace(r"\<", "<")
+        elif pair is None and (
+            bounds := re.fullmatch(
+                r"([一-鿿a-zA-Z0-9]{1,20})\(\.\*\??\)([一-鿿a-zA-Z0-9]{1,20})\.\*", part
+            )
+        ):
+            pair = bounds.groups()
         else:
             return None
     # A missing field expands to a never-matching expression, not an empty string.
@@ -143,10 +152,22 @@ def _strip_literal_lines(text, pattern):
     for i, line in enumerate(lines):
         if any(name in line for name in values):
             lines[i] = ""
-        elif tail and tail in line:
-            lines[i] = line.partition(tail)[0]
         else:
-            continue
+            start = line.find(tail) if tail else -1
+            if pair:
+                # For deletion only, both greedy and lazy captures consume
+                # through end-of-line. No later prefix can rescue a missing suffix.
+                left, right = pair
+                pos = line.find(left)
+                if (
+                    pos >= 0
+                    and (start < 0 or pos < start)
+                    and line.find(right, pos + len(left)) >= 0
+                ):
+                    start = pos
+            if start < 0:
+                continue
+            lines[i] = line[:start]
         count += 1
         if count == 10000:
             break

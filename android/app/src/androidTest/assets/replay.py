@@ -47,6 +47,7 @@ assert 'href="a"' in raw_text(chapters[0])
 assert value(chapters[1], parse("a@href", True)) == "b"
 assert OpenCC("t2s").convert("書") == "书"
 assert substitute("甲" * 190000 + "<p style=footer>\n乙<a href='x'>", transformation("<p style.*|.*<a href.*")) == "甲" * 190000 + "\n"
+assert substitute("第" * 190000 + "\n第一章\n保留<页尾", transformation(r"第(.*?)章.*|\<.*")) == "第" * 190000 + "\n\n保留"
 with patch("engine.Reader", return_value=read_page), patch("verification.Reader", return_value=read_page):
     made = run("make", url=home)
     assert made["status"] == "made", made

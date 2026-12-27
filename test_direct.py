@@ -3,6 +3,7 @@
 import gzip
 import json
 import unittest
+from unittest.mock import patch
 
 from expressions import parse, value
 from fetch import Problem, Request, decode
@@ -149,6 +150,58 @@ class DirectTest(unittest.TestCase):
             substitute("x<a href\n" * 10001, rule), "\n" * 10000 + "x<a href\n"
         )
         self.assertEqual(substitute("foo\nbar", transformation(".*f.o.*|bar.*")), "\n")
+
+    def test_bounded_heading_cleanup_preserves_unmatched_prose_and_line_endings(self):
+        from expressions import compile_regex, substitute, transformation
+
+        pattern = r"第(.*?)章.*|\<.*"
+        rule = transformation(pattern)
+        text = "第" * 190000
+        self.assertEqual(substitute(text, rule), text)
+        self.assertEqual(substitute(text + "章 书名", rule), "")
+        for pat in (pattern, r"\<.*|第(.*)章.*", "第(.*?)章.*", "ABC(.*)XYZ.*"):
+            body = (
+                "第一\n章\r\n序第1章标题\n保留<样例第2章\nABCxxxXYZ甲\n只保留第3条<章"
+            )
+            self.assertEqual(
+                substitute(body, transformation(pat)), compile_regex(pat).sub("", body)
+            )
+        self.assertEqual(
+            substitute("第十章 内容", transformation(r"第(.*?)章.*##$1")), "十"
+        )
+        self.assertEqual(
+            substitute("第1章\n第2章", transformation(r"第(.*?)章.*##$1###")), "1"
+        )
+
+    def test_slow_script_host_is_retryable_but_call_limit_is_not(self):
+        self.source["ruleContent"]["content"] = "@js:java.getString('div@text')"
+        requests = [{"host": {"kind": "query", "payload": str(i)}} for i in range(2)]
+        with (
+            patch("rule_context.HOST_TIMEOUT", -1),
+            patch("rule_context._run_worker", return_value=requests[0]),
+            patch("rule_context._host_value") as call,
+        ):
+            result = self.check()
+            self.assertTrue(result["timeout"])
+            self.assertIn("脚本等待接口响应超时", result["error"])
+            call.assert_not_called()
+        with (
+            patch("rule_context.MAX_HOST_CALLS", 1),
+            patch("rule_context._run_worker", side_effect=requests),
+            patch("rule_context._host_value", return_value="春天") as call,
+        ):
+            result = self.check()
+            self.assertEqual(result["status"], "unsupported")
+            self.assertFalse(result["timeout"])
+            self.assertIn("次数超过上限", result["error"])
+            call.assert_called_once()
+        with (
+            patch("rule_context.MAX_HOST_CALLS", 1),
+            patch("rule_context._run_worker", side_effect=[requests[0], ("春天", {})]),
+            patch("rule_context._host_value", return_value="春天") as call,
+        ):
+            self.assertEqual(self.check()["status"], "passed")
+            call.assert_called_once()
 
     def test_missing_discovery_chapter_may_use_one_distinct_book(self):
         from fetch import HTTPStatusProblem
