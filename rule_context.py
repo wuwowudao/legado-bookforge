@@ -325,6 +325,11 @@ def _script_select(html, css):
 
     try:
         soup = BeautifulSoup(html, "html.parser")
+        # Jsoup permits unquoted decimal attribute values. Soup Sieve
+        # requires a quoted value when a CSS identifier starts with a digit.
+        attr = re.fullmatch(r"\[([a-zA-Z_][\w-]*)=([0-9]{1,30})\]", css)
+        if attr:
+            css = f'[{attr[1]}="{attr[2]}"]'
         nodes = soup.select(css, limit=40)
     except Exception:
         raise Unsupported("脚本里的选择器无法执行") from None

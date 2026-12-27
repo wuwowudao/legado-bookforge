@@ -376,7 +376,7 @@ def next_links(doc, rule, base):
 
     每条可以是带请求选项的地址，例如 `xxx.html,{"webView": true}`。
     """
-    raw = value(doc, rule, True).strip()
+    raw = value(doc, rule, True, list_input=True).strip()
     if not raw:
         return []
     out = []
@@ -447,12 +447,20 @@ def extend_toc(chapters, parsed, base, doc, ctx):
 
 def extract_content(doc, parsed):
     content = value(doc, parsed["content"], True)
+    # Legado formats paragraphs before applying the separate replaceRegex.
+    # Preserve the markup required by scripts and inline @html## replacements.
+    if parsed.get("replaceRegex") and "<" in content:
+        content = re.sub(
+            r"(?i)(?:<br\s*/?>|</(?:p|div|li|h[1-6])\s*>)(?![\r\n])",
+            r"\g<0>\n",
+            content,
+        )
     if "replaceScript" in parsed:
         content = value(content, parsed["replaceScript"], True)
     else:
         content = substitute(content, parsed.get("replaceRegex"))
     # Keep markup for JS and regular expressions, but empty tags are not content.
-    if re.search(r"<[a-zA-Z][^>]*>", content):
+    if re.search(r"</?[a-zA-Z][^>]*>", content):
         fragment = BeautifulSoup(content, "html.parser")
         if not fragment.find(["img", "audio", "video", "source"], src=True):
             content = fragment.get_text("", strip=True)

@@ -49,7 +49,10 @@ final class RuleChannel implements ServiceConnection {
             bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
             if (!bound) throw new IOException("无法启动隔离进程");
         }
-        if (!ready.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+        // A cold isolated process may take several seconds to attach while
+        // Android finishes booting. The execution and socket limits below
+        // are independent of this one-time startup deadline.
+        if (!ready.await(12, TimeUnit.SECONDS)) throw new TimeoutException();
         IRuleService service = worker;
         if (service == null) throw new IOException("隔离进程已退出");
         // Keep large inputs out of Binder's shared transaction buffer.

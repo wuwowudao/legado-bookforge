@@ -50,6 +50,84 @@ class DirectTest(unittest.TestCase):
             self.source, reader=self.read, options={"independent": True}, **kw
         )
 
+    def test_next_link_scripts_get_arrays_without_changing_normal_fields(self):
+        from bs4 import BeautifulSoup
+
+        from verification import next_links
+
+        doc = BeautifulSoup('<a href="2.html">下页</a>', "html.parser")
+        rule = parse('a@href@js:result[0].match(/^(\\d+)\\.html$/)[1]+".html"', True)
+        self.assertEqual(next_links(doc, rule, HOME), [(HOME + "2.html", False)])
+        normal = parse("a@href@js:result.toUpperCase()", True)
+        self.assertEqual(value(doc, normal), "2.HTML")
+        self.assertEqual(
+            next_links(doc, parse("@js:['a','b']", True), HOME),
+            [(HOME + "a", False), (HOME + "b", False)],
+        )
+
+    def test_next_link_replacement_keeps_each_result(self):
+        from bs4 import BeautifulSoup
+
+        from verification import next_links
+
+        doc = BeautifulSoup('<a href="p1"></a><a href="p2"></a>', "html.parser")
+        self.assertEqual(
+            next_links(doc, parse("a@href##^p##c", True), HOME),
+            [(HOME + "c1", False), (HOME + "c2", False)],
+        )
+
+    def test_content_cleanup_stays_within_one_paragraph(self):
+        self.source["ruleContent"] = {
+            "content": "#content@html",
+            "replaceRegex": "##.*本章完.*",
+        }
+        for html in (
+            "正文<br>本章完",
+            "正文<BR />本章完",
+            "<p>正文</p><p>本章完</p>",
+            "<div>正文</div><div>本章完</div>",
+        ):
+            self.pages[HOME + "novel/a"] = '<div id="content">' + html + "</div>"
+            result = self.check()
+            self.assertEqual(result["status"], "passed", result)
+            self.assertIn("2 字", result["steps"][-1]["note"])
+        self.pages[HOME + "novel/a"] = '<div id="content"><p>本章完</p></div>'
+        self.assertEqual(self.check()["status"], "failed")
+
+    def test_mixed_cleanup_rules_preserve_regex_semantics(self):
+        from expressions import compile_regex, substitute, transformation
+
+        for pat in (
+            r"第\d+章.*|.*退出阅读.*|.*下一页.*",
+            r"(?i)title|.*FOO.*",
+            r"正文\|.*尾巴.*",
+            r"(\s|\S)*?上一章|目录.*\s|-/-",
+            r"(\s|\S)*?上一章|.*|尾巴",
+        ):
+            for suffix in ("", "foo", "上一章\n下一页", "退出阅读\n目录\n-/-"):
+                body = ("正文第3章\n" * 230) + suffix
+                self.assertEqual(
+                    substitute(body, transformation(pat)),
+                    compile_regex(pat).sub("", body),
+                    (pat, suffix),
+                )
+        rule = transformation(r"(\s|\S)*?上一章|目录.*\s|-/-")
+        self.assertEqual(substitute("文" * 100000, rule), "文" * 100000)
+
+    def test_numbered_catalog_selection_includes_descendants(self):
+        from bs4 import BeautifulSoup
+
+        rule = parse(
+            """@js:var items=java.getElement('.row');
+            items.select('[data-id=1]').text()""",
+            True,
+        )
+        for nested in (False, True):
+            raw = '<p class="row" data-id="0">零</p><p class="row" data-id="1">一</p>'
+            if nested:
+                raw = '<div class="row"><span data-id="1">一</span></div>'
+            self.assertEqual(value(BeautifulSoup(raw, "html.parser"), rule), "一")
+
     def test_steps_and_no_receipt(self):
         self.source["respondTime"] = -1
         result = self.check()

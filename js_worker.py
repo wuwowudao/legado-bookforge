@@ -160,6 +160,10 @@ RUNTIME = r"""
       };
       const collection = (rows, remove) => {
         const list = rows.map(el);
+        // A numbered catalog often selects one top-level row at a time.
+        // Avoid serializing the whole catalog for every lookup. A nested
+        // match or truncated HTML must still go through the CSS engine.
+        let flatIds;
         const methods = {
           size: () => list.length,
           isEmpty: () => list.length === 0,
@@ -174,9 +178,18 @@ RUNTIME = r"""
           toJSON: () => list.map(x => x.outerHtml()),
           toString: () => list.map(x => x.outerHtml()).join(""),
           select: sel => {
-            const selected = sel === "a" && rows.every(r=>r.links)
-              ? collection(rows.flatMap(r=>r.links))
-              : Jsoup.parse(methods.outerHtml()).select(sel);
+            const byId = /^\[data-id=([0-9]{1,30})\]$/.exec(String(sel));
+            if (byId && flatIds === undefined) {
+              flatIds = rows.every(r => typeof r.html === "string" &&
+                r.html.length < 20000 && !/data-id/i.test(r.html));
+            }
+            let selected;
+            if (byId && flatIds)
+              selected = collection(rows.filter(r=>r.attrs["data-id"] === byId[1]).slice(0,40));
+            else if (sel === "a" && rows.every(r=>r.links))
+              selected = collection(rows.flatMap(r=>r.links));
+            else
+              selected = Jsoup.parse(methods.outerHtml()).select(sel);
             Object.defineProperty(selected, "remove", {
               value: () => list.forEach(x => x.select(sel).remove()),
             });

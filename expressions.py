@@ -174,6 +174,26 @@ def _strip_literal_lines(text, pattern):
     return "\n".join(lines)
 
 
+def _prune_line_suffix(pattern, text):
+    """Skip impossible trailing .*literal.* branches without scanning each suffix."""
+    if "(?" in pattern or r"\|" in pattern or "|.*" not in pattern:
+        return pattern
+    # Only remove complete top-level alternatives at the end. No closing
+    # group, character class, quantifier or backreference can follow them.
+    for _ in range(8):
+        head, sep, branch = pattern.rpartition("|")
+        if (
+            not head
+            or not sep
+            or not re.fullmatch(r"\.\*[一-鿿A-Za-z0-9 ]{2,80}\.\*", branch)
+        ):
+            break
+        if branch[2:-2] in text:
+            break
+        pattern = head
+    return pattern
+
+
 def substitute(text, rule):
     if not rule:
         return text
@@ -186,6 +206,8 @@ def substitute(text, rule):
         pattern = expand(pattern, encode=lambda v: regex.escape(v) if v else "(?!)")
     if "{{" in repl:
         repl = expand(repl)
+    if len(text) > 1000:
+        pattern = _prune_line_suffix(pattern, text)
     # A leading all-character scan up to a literal either matches from the
     # current position or cannot match anywhere later. Anchor just that
     # alternative so a missing marker doesn't rescan every suffix.
@@ -194,6 +216,16 @@ def substitute(text, rule):
         marker = re.match(r"(\w+)\|", pattern[len(prefix) :])
         if marker:
             if marker[1] not in text and "(?" not in pattern:
+                rest = pattern[len(prefix) + len(marker[0]) :]
+                if not only_first and not repl and rest.count("|") < 8:
+                    # A long chapter usually contains none of the navigation
+                    # labels. Only skip when every branch requires a literal.
+                    terms = [
+                        re.fullmatch(r"([\w/-]+)(?:\.\*(?:\\s)?)?", part)
+                        for part in rest.split("|")
+                    ]
+                    if all(term and term[1] not in text for term in terms):
+                        return text
                 # This alternative cannot match. Keep its capturing group so
                 # subsequent alternatives and replacements retain their indices.
                 pattern = r"(?!)()" + pattern[len(prefix) + len(marker[1]) :]
@@ -769,7 +801,7 @@ def script_query(root, payload):
     raise Unsupported("未知的脚本查询")
 
 
-def evaluate(root, node, limit=3000):
+def evaluate(root, node, limit=3000, *, list_input=False):
     typ = node[0]
     if typ == "order":
         rows = evaluate(root, node[1])
@@ -842,10 +874,17 @@ def evaluate(root, node, limit=3000):
         ctx = current.get()
         for name, child in node[1].items():
             ctx.variables[name] = value(root, child)
-        return evaluate(root, node[2], limit) if node[2] else [root]
+        return (
+            evaluate(root, node[2], limit, list_input=list_input) if node[2] else [root]
+        )
     if typ == "template":
         return [expand(node[1], lookup=lambda e: value(root, parse(e, True)))]
     if typ == "replace":
+        if list_input:
+            return [
+                substitute(item, node[2])
+                for item in _strings(root, node[1], limit, list_input=True)
+            ]
         return [substitute(value(root, node[1], limit > 1), node[2])]
     if typ == "t2s":
         text = value(root, node[1], True) if node[1] else raw_text(root)
@@ -857,7 +896,11 @@ def evaluate(root, node, limit=3000):
         return [converted] if node[3] else [document(converted)]
     if typ == "js":
         rows = None
-        if node[1] and node[4]:
+        if node[1] and node[4] and list_input:
+            # Legado calls getStringList for pagination. Even a single href
+            # must be an array here, or result[0] becomes its first character.
+            inp = _strings(root, node[1], 3000, list_input=True)
+        elif node[1] and node[4]:
             inp = value(root, node[1], True)
         elif node[1]:
             rows = evaluate(root, node[1])
@@ -882,7 +925,7 @@ def evaluate(root, node, limit=3000):
         if node[3]:
             if isinstance(ans, list) and node[3][0] == "js" and not node[4]:
                 return evaluate(ans, node[3], limit)
-            return evaluate(document(ans), node[3], limit)
+            return evaluate(document(ans), node[3], limit, list_input=list_input)
         if isinstance(ans, list):
             if not node[4]:
                 return [script_row(item) for item in ans[:limit]]
@@ -897,7 +940,7 @@ def evaluate(root, node, limit=3000):
         return [ans]
     arrays = []
     for child in node[1]:
-        found = evaluate(root, child, limit)
+        found = evaluate(root, child, limit, list_input=list_input)
         if typ == "||":
             if any(not isinstance(v, str) or v.strip() for v in found):
                 return found
@@ -914,8 +957,8 @@ def select(root, parsed, limit=3000):
     return evaluate(root, parsed, limit)
 
 
-def value(root, parsed, multiple=False):
-    rows = evaluate(root, parsed, 3000 if multiple else 1)
+def _strings(root, parsed, limit, *, list_input=False):
+    rows = evaluate(root, parsed, limit, list_input=list_input)
     result = []
     size = 0
     for v in rows:
@@ -925,4 +968,10 @@ def value(root, parsed, multiple=False):
             raise Unsupported("提取结果过长")
         if t:
             result.append(t)
-    return "\n".join(result)
+    return result
+
+
+def value(root, parsed, multiple=False, *, list_input=False):
+    return "\n".join(
+        _strings(root, parsed, 3000 if multiple else 1, list_input=list_input)
+    )
