@@ -131,6 +131,25 @@ class DirectTest(unittest.TestCase):
         regular = transformation(".*{{chapter.title}}.*|第[二三]章")
         self.assertEqual(substitute("第二章开始", regular), "开始")
 
+    def test_strip_html_markers_without_repeated_scans_on_long_lines(self):
+        from expressions import substitute, transformation, compile_regex
+
+        pattern = "<p style.*|.*<a href.*"
+        rule = transformation(pattern)
+        long_line = "甲" * 190000
+        text = long_line + "<p style=footer>页脚\n下一页<a href='/'>链接</a>"
+        self.assertEqual(substitute(text, rule), long_line + "\n")
+        for pat in (pattern, ".*<a href.*|<p style.*", ".*单行.*|.*标题.*"):
+            sample = "\n标题\r\n单行<p style\n<p style\n甲<p style乙<a href\n乙"
+            self.assertEqual(
+                substitute(sample, transformation(pat)),
+                compile_regex(pat).sub("", sample),
+            )
+        self.assertEqual(
+            substitute("x<a href\n" * 10001, rule), "\n" * 10000 + "x<a href\n"
+        )
+        self.assertEqual(substitute("foo\nbar", transformation(".*f.o.*|bar.*")), "\n")
+
     def test_missing_discovery_chapter_may_use_one_distinct_book(self):
         from fetch import HTTPStatusProblem
 
@@ -171,7 +190,10 @@ class DirectTest(unittest.TestCase):
             self.assertNotIn(HOME + "novel/1", self.calls)
         code = 404
         self.pages[HOME + "novel/a"] = "<p>没有正文</p>"
-        self.assertEqual(verify_pick()["status"], "failed")
+        second = verify_pick()
+        self.assertEqual(second["status"], "failed")
+        self.assertEqual(second["branches"][0]["secondSample"]["stage"], "正文")
+        self.assertIn("换书复测停在正文", second["steps"][-1]["error"])
         self.assertNotIn(HOME + "unused/1", self.calls)
 
     def test_quoted_next_content_url_on_large_pages(self):

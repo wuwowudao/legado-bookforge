@@ -11,8 +11,9 @@ android {
         applicationId "io.github.wuwowudao.bookforge"
         minSdk 26
         targetSdk 35
-        versionCode 10
-        versionName "0.5.5"
+        versionCode 11
+        versionName "0.5.6"
+        resValue "string", "shortcut_package", "io.github.wuwowudao.bookforge"
         ndk { abiFilters "arm64-v8a", "x86_64" }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -21,6 +22,7 @@ android {
         preview {
             initWith release
             applicationIdSuffix ".preview"
+            resValue "string", "shortcut_package", "io.github.wuwowudao.bookforge.preview"
             versionNameSuffix "-preview"
             debuggable false
             signingConfig signingConfigs.debug

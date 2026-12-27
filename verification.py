@@ -897,7 +897,18 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
                 return other
             if other.get("tag") in ("校验超时", "HTTP 429", "HTTP 503"):
                 other["firstSample"] = {"stage": "正文", "httpStatus": 404}
+                other["steps"][-1]["error"] += " · 首本正文 HTTP 404，换书复测中止"
                 return other
+            if other.get("book") and other.get("error"):
+                # Keep the first failure as the verdict, but record where the
+                # distinct book stopped instead of silently losing its outcome.
+                stage = other["steps"][-1]["stage"]
+                ctx["secondSample"] = {
+                    "stage": stage,
+                    "status": other["status"],
+                    "tag": other["tag"],
+                }
+                ctx["steps"][-1]["error"] += f" · 换书复测停在{stage}（{other['tag']}）"
     ctx["features"] = sorted(session.features)
     return {
         k: v
@@ -911,6 +922,7 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             "tag",
             "book",
             "chapter",
+            "secondSample",
             "key",
             "linkOnly",
             "method",

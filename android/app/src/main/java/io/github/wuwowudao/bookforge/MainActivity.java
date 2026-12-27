@@ -319,6 +319,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (nativeCheck != null) { moveTaskToBack(true); return; }
         if (web == null) { super.onBackPressed(); return; }
         web.evaluateJavascript("(() => { const d=document.querySelector('dialog[open]');"
                 + "if(d){d.close();return true} if(scrollY>20){scrollTo(0,0);return true} return false })()",

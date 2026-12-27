@@ -50,18 +50,33 @@ final class NativeCheck extends LinearLayout {
         final JSONObject source;
         final int index;
         String status = "pending", detail = "尚未检验";
+        boolean queued;
+        String passedModes = "";
         Row(int index, JSONObject source) { this.index = index; this.source = source; }
+        boolean pending() { return queued || "pending".equals(status); }
+        boolean exportable() { return !queued && "passed".equals(status); }
+        boolean issue() { return !queued && ("failed".equals(status) || "unsupported".equals(status)); }
+        void finish(String status, String detail, String passedModes) {
+            this.status = status;
+            this.detail = detail;
+            this.passedModes = passedModes;
+            queued = false;
+        }
         String name() {
             return source.optString("bookSourceName", "").trim().isEmpty()
                     ? "未命名书源" : source.optString("bookSourceName");
         }
         String label() {
+            String prefix = queued ? "上次" : "";
             switch (status) {
-                case "passed": return "通过";
-                case "failed": return "未通过";
-                case "unsupported": return "未完成";
+                case "passed": return prefix + "通过";
+                case "failed": return prefix + "未通过";
+                case "unsupported": return prefix + "未完成";
                 default: return "待检验";
             }
+        }
+        String title() {
+            return label() + (passedModes.isEmpty() ? "" : "（" + passedModes + "通过）");
         }
     }
 
@@ -93,7 +108,7 @@ final class NativeCheck extends LinearLayout {
             if (busy) stop();
             else if (done > 0 && done < rows.size()) {
                 ArrayList<Row> remaining = new ArrayList<>();
-                for (Row row : rows) if ("pending".equals(row.status)) remaining.add(row);
+                for (Row row : rows) if (row.pending()) remaining.add(row);
                 start(remaining);
             } else start(new ArrayList<>(rows));
         });
@@ -117,8 +132,7 @@ final class NativeCheck extends LinearLayout {
         LinearLayout bottom = bar();
         retry = button(bottom, "仅复测异常", false, v -> {
             ArrayList<Row> issues = new ArrayList<>();
-            for (Row row : rows)
-                if ("failed".equals(row.status) || "unsupported".equals(row.status)) issues.add(row);
+            for (Row row : rows) if (row.issue()) issues.add(row);
             start(issues);
         });
         retry.setTag("nativeRetry");
@@ -231,7 +245,9 @@ final class NativeCheck extends LinearLayout {
 
     private void details(Row row) {
         AlertDialog.Builder dialog = new AlertDialog.Builder(activity)
-                .setTitle("#" + row.index + "  " + row.name()).setMessage(row.label() + "\n\n" + row.detail)
+                .setTitle("#" + row.index + "  " + row.name()).setMessage(row.title()
+                        + (row.queued && !"pending".equals(row.status)
+                            ? " · 待复测，旧结果不计入本轮或导出" : "") + "\n\n" + row.detail)
                 .setNegativeButton("关闭", null);
         if (!busy && !reading) dialog.setPositiveButton("单条直检", (d,w) ->
                 start(java.util.Collections.singletonList(row)));
@@ -243,7 +259,8 @@ final class NativeCheck extends LinearLayout {
         cancelled = false;
         busy = true;
         String word = key.getText().toString().trim();
-        for (Row r : selected) { r.status = "pending"; r.detail = "尚未检验"; }
+        // Keep the previous evidence visible until a new result replaces it.
+        for (Row r : selected) r.queued = true;
         refresh();
         workers.execute(() -> {
             for (Row r : selected) {
@@ -255,9 +272,10 @@ final class NativeCheck extends LinearLayout {
                     JSONObject result = new JSONObject(text);
                     String status = result.getString("status");
                     String detail = describe(result);
-                    post(() -> apply(r, status, detail));
+                    String modes = result.optString("passedModes");
+                    post(() -> apply(r, status, detail, modes));
                 } catch (JSONException | RuntimeException e) {
-                    post(() -> apply(r, "unsupported", "本机引擎未能完成此项，请检查规则或文件大小。"));
+                    post(() -> apply(r, "unsupported", "本机引擎未能完成此项，请检查规则或文件大小。", ""));
                 }
             }
             post(() -> {
@@ -280,9 +298,8 @@ final class NativeCheck extends LinearLayout {
         return text.length() == 0 ? result.optString("error", "没有可用步骤") : text.toString().trim();
     }
 
-    private void apply(Row row, String status, String detail) {
-        row.status = status;
-        row.detail = detail;
+    private void apply(Row row, String status, String detail, String passedModes) {
+        row.finish(status, detail, passedModes);
         refresh();
     }
 
@@ -293,7 +310,7 @@ final class NativeCheck extends LinearLayout {
 
     private void save() {
         JSONArray data = new JSONArray();
-        for (Row row : rows) if ("passed".equals(row.status)) data.put(row.source);
+        for (Row row : rows) if (row.exportable()) data.put(row.source);
         if (data.length() == 0) return;
         try {
             activity.save(new JSONObject().put("name","直检通过-" + data.length() + ".json")
@@ -309,6 +326,7 @@ final class NativeCheck extends LinearLayout {
     private void refresh() {
         done = passed = failed = incomplete = 0;
         for (Row row : rows) {
+            if (row.pending()) continue;
             if ("passed".equals(row.status)) passed++;
             else if ("failed".equals(row.status)) failed++;
             else if ("unsupported".equals(row.status)) incomplete++;
@@ -337,10 +355,10 @@ final class NativeCheck extends LinearLayout {
             Row r = getItem(pos);
             TextView v = recycled == null ? label("",15,INK) : (TextView) recycled;
             v.setPadding(dp(6),dp(14),dp(6),dp(14));
-            v.setTextColor("passed".equals(r.status) ? TEAL : "failed".equals(r.status) ? 0xff923b22 : INK);
+            v.setTextColor(r.pending() ? GRAY : "passed".equals(r.status) ? TEAL : "failed".equals(r.status) ? 0xff923b22 : INK);
             v.setMaxLines(2);
             v.setEllipsize(TextUtils.TruncateAt.END);
-            v.setText("#" + r.index + "　" + r.label() + "　" + r.name());
+            v.setText("#" + r.index + "　" + r.title() + "　" + r.name());
             return v;
         }
     }

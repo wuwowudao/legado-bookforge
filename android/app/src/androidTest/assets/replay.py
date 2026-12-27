@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
-from expressions import evaluate, parse, raw_text, value
+from expressions import evaluate, parse, raw_text, substitute, transformation, value
 from opencc import OpenCC
 
 from fetch import literal_page, literal_book_data
@@ -46,6 +46,7 @@ assert evaluate(chapters[0], parse("./following-sibling::a/@href")) == ["b"]
 assert 'href="a"' in raw_text(chapters[0])
 assert value(chapters[1], parse("a@href", True)) == "b"
 assert OpenCC("t2s").convert("書") == "书"
+assert substitute("甲" * 190000 + "<p style=footer>\n乙<a href='x'>", transformation("<p style.*|.*<a href.*")) == "甲" * 190000 + "\n"
 with patch("engine.Reader", return_value=read_page), patch("verification.Reader", return_value=read_page):
     made = run("make", url=home)
     assert made["status"] == "made", made
@@ -55,6 +56,18 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     result = json.loads(native_direct(json.dumps(no_search), ""))
     assert result["status"] == "passed" and len(result["steps"]) == 4, result
     assert "book" not in result and "key" not in result
+    assert result["passedModes"] == ""
+    with patch("mobile_engine.dispatch", return_value=json.dumps({
+        "status": "failed", "branches": [
+            {"mode": "搜索", "status": "passed"},
+            {"mode": "发现", "status": "failed"}]})):
+        result = json.loads(native_direct(json.dumps(source), ""))
+        assert result["status"] == "failed" and result["passedModes"] == "搜索"
+    with patch("mobile_engine.dispatch", return_value=json.dumps({
+        "status": "unsupported", "branches": [
+            {"mode": "搜索", "status": "unsupported"},
+            {"mode": "发现", "status": "passed", "linkOnly": True}]})):
+        assert not json.loads(native_direct(json.dumps(source), ""))["passedModes"]
     opts = {"search": False}
     assert run("check", source=source, options=opts)["status"] == "passed"
     direct = run("check", source=source, options={**opts, "independent": True})

@@ -112,10 +112,20 @@ def direct(raw, key):
         "options": options,
     }
     response = json.loads(dispatch("check", json.dumps(data, ensure_ascii=False)))
-    # Do not retain extracted books, URLs or chapter text in the activity.
+    # A successful branch can help diagnose a failed check. It never changes
+    # the whole-source status or qualifies a source for export.
+    passed = [
+        b["mode"]
+        for b in response.get("branches", [])
+        if response["status"] in ("failed", "unsupported")
+        and b.get("status") == "passed"
+        and b.get("mode") in ("搜索", "发现")
+        and not b.get("linkOnly")
+    ]
     return json.dumps(
         {
             "status": response["status"],
+            "passedModes": "、".join(passed),
             "steps": [
                 {k: s.get(k) for k in ("mode", "stage", "error", "note") if s.get(k)}
                 for s in response.get("steps", [])

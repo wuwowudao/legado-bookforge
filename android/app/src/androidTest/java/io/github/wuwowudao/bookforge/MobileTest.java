@@ -47,10 +47,40 @@ public class MobileTest {
         fail("Timeout: " + code + " " + eval(activity, "document.body.innerText.slice(0,300)"));
     }
 
+    @Test public void stoppedRecheckKeepsDetailsWithoutExportingStalePasses() throws Exception {
+        NativeCheck.Row row = new NativeCheck.Row(1, new org.json.JSONObject());
+        assertTrue(row.pending());
+        row.finish("passed", "正文通过", "");
+        assertTrue(row.exportable());
+        row.queued = true;
+        assertTrue(row.pending());
+        assertFalse(row.issue());
+        assertFalse(row.exportable());
+        assertEquals("上次通过", row.title());
+        assertEquals("正文通过", row.detail);
+        row.finish("failed", "发现正文 HTTP 404", "搜索");
+        assertTrue(row.issue());
+        assertFalse(row.pending());
+        assertFalse(row.exportable());
+        assertEquals("未通过（搜索通过）", row.title());
+        row.queued = true;
+        assertFalse(row.issue());
+        row.finish("passed", "复测通过", "");
+        assertTrue(row.exportable());
+        assertEquals("通过", row.title());
+    }
+
     @Test public void nativeCheckCanContinueWithoutStartingWebView() throws Exception {
         android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        android.content.Intent intent = new android.content.Intent(ctx, MainActivity.class)
-                .putExtra("nativeCheck", true).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        android.content.pm.ShortcutManager manager = ctx.getSystemService(android.content.pm.ShortcutManager.class);
+        android.content.Intent intent = null;
+        for (android.content.pm.ShortcutInfo shortcut : manager.getManifestShortcuts()) {
+            if ("native_check".equals(shortcut.getId())) intent = shortcut.getIntent();
+        }
+        assertNotNull("原生直检快捷方式未注册", intent);
+        assertEquals(new android.content.ComponentName(ctx, MainActivity.class), intent.getComponent());
+        assertTrue(intent.getBooleanExtra("nativeCheck", false));
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
         String single = "{\"bookSourceName\":\"示例\",\"bookSourceUrl\":\"https://books.example.org/\"}";
         java.util.List<NativeCheck.Row> entries = NativeCheck.parse("\ufeff{\"sources\":[null," + single + "," + single + "]}");
         assertEquals(2, entries.size());
@@ -221,6 +251,15 @@ public class MobileTest {
             waitFor(activity, "!busy && directCalls.length===10");
             assertEquals("true", eval(activity, "directCalls.every(Boolean)"
                 + " && rows.every(r=>r.direct && !r.deviceAt && r.status==='failed')"));
+            eval(activity, "rows[0].branches=[{mode:'搜索',status:'passed'},{mode:'发现',status:'failed'}];"
+                + "rows[1].branches=[{mode:'搜索',status:'passed',linkOnly:true},{mode:'发现',status:'failed'}];"
+                + "rows[2].status='passed';rows[2].branches=[{mode:'发现',status:'passed',resampled:true}];"
+                + "render();document.querySelector('[data-filter=partial]').click()");
+            assertEquals("true", eval(activity, "visible().length===1 && visible()[0]===rows[0]"
+                + " && $('list').innerText.includes('搜索通过') && $('export').disabled"));
+            eval(activity, "document.querySelector('[data-filter=resampled]').click()");
+            assertEquals("true", eval(activity, "visible().length===1 && visible()[0]===rows[2]"
+                + " && exportable().length===1 && !$('export').disabled"));
         }
     }
 

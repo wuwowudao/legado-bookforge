@@ -112,26 +112,28 @@ def compile_regex(pat):
         raise Unsupported("无法解析正则表达式") from None
 
 
-def _strip_title_lines(text, pattern):
-    """Linear equivalent of repeated .*{{title}}.* alternatives on long lines."""
-    if not pattern.startswith(".*{{") or not current.get():
+def _strip_literal_lines(text, pattern):
+    """Linear deletion for literal or escaped field matches confined to a line."""
+    if not pattern.endswith(".*") or ".*" not in pattern[:-2]:
         return None
     parts = pattern.split("|")
     if len(parts) > 8 or text.count("\n") > 20000:
         return None
     values = []
     tail = None
-    for i, part in enumerate(parts):
+    for part in parts:
         marker = re.fullmatch(
             r"\.\*(\{\{(?:book\.(?:name|author)|chapter\.title|title)\}\})\.\*", part
         )
-        if marker:
+        if marker and current.get():
             name = expand(marker[1])
             if "\n" in name or len(name) > 512:
                 return None
             if name:
                 values.append(name)
-        elif i == len(parts) - 1 and re.fullmatch(r"[一-鿿a-zA-Z0-9]{1,50}\.\*", part):
+        elif re.fullmatch(r"\.\*[一-鿿a-zA-Z0-9 <>/_=-]{1,50}\.\*", part):
+            values.append(part[2:-2])
+        elif tail is None and re.fullmatch(r"[一-鿿a-zA-Z0-9 <>/_=-]{1,50}\.\*", part):
             tail = part[:-2]
         else:
             return None
@@ -156,7 +158,7 @@ def substitute(text, rule):
         return text
     pattern, repl, only_first = rule
     if not repl and not only_first:
-        stripped = _strip_title_lines(text, pattern)
+        stripped = _strip_literal_lines(text, pattern)
         if stripped is not None:
             return stripped
     if "{{" in pattern:

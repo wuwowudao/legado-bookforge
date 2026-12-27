@@ -34,6 +34,8 @@ const states = {
   fixed: "已修复",
   failed: "未通过",
   timeout: "超时待复测",
+  partial: "部分入口通过",
+  resampled: "换书后通过",
   unsupported: "未完成",
   running: "处理中",
   waiting: "排队中",
@@ -669,8 +671,20 @@ function scopedRows() {
 function rowState(r) {
   return r.input && r.status === "failed" && r.timeout ? "timeout" : r.status;
 }
+function passedModes(r) {
+  if (!r.direct || !hasIssue(r)) return [];
+  return (r.branches || [])
+    .filter((b) => b.status === "passed" && !b.linkOnly)
+    .map((b) => b.mode);
+}
+function matchesFilter(r, state) {
+  if (state === "partial") return passedModes(r).length > 0;
+  if (state === "resampled")
+    return r.direct && r.status === "passed" && r.branches?.some((b) => b.resampled);
+  return state === "all" || rowState(r) === state;
+}
 function visible() {
-  return scopedRows().filter((r) => filter === "all" || rowState(r) === filter);
+  return scopedRows().filter((r) => matchesFilter(r, filter));
 }
 function exportable() {
   return visible().filter((r) =>
@@ -740,6 +754,8 @@ function summary(r) {
       .map((x) => x.mode);
     return "待联网 · " + good.join("、") + (r.error ? "　" + r.error : "");
   }
+  const good = passedModes(r);
+  if (good.length) return good.join("、") + "通过 · " + r.error;
   if (r.direct && r.status === "unsupported")
     return "直检未完成 · 已完成 " + r.completedSteps + " 步 · " + r.error;
   if (r.status === "unsupported" && !r.deviceAt)
@@ -774,7 +790,11 @@ function render() {
     : ["all", "made", "failed"];
   if (check && (filter === "timeout" || scope.some((r) => rowState(r) === "timeout")))
     stats.push("timeout");
-  const match = (s) => scope.filter((r) => s === "all" || rowState(r) === s);
+  const match = (s) => scope.filter((r) => matchesFilter(r, s));
+  if (check) {
+    for (const s of ["partial", "resampled"])
+      if (filter === s || scope.some((r) => matchesFilter(r, s))) stats.push(s);
+  }
   $("filters").innerHTML = stats
     .map(
       (s) =>
@@ -914,6 +934,7 @@ $("list").onclick = (e) => {
      ${r.status === "unsupported" && !r.deviceAt && !r.direct ? "<p>可使用「工坊直检」逐步检查这条规则，查看实际完成的步骤和停止原因。</p>" : ""}
      ${r.preflight ? "<p>规则预检已结束，未请求目标站点。</p>" : ""}
      ${r.options ? `<p>校验项目　${safe(checkScope(r.options))}<br>单源超时　${r.options.timeout} 秒${r.durationMs != null ? "　·　耗时 " + r.durationMs + " ms" : ""}${r.key ? "<br>搜索词　" + safe(r.key) : ""}</p>` : ""}
+     ${passedModes(r).length ? "<p>" + safe(passedModes(r).join("、")) + "通过，其他入口未全部通过。这条书源不会导出到通过项。</p>" : ""}
      ${r.status === "fixed" ? "<p>新规则已按所有选定入口复检。</p>" : ""}
      ${r.status !== "fixed" && r.patch && Object.keys(r.patch).length === 0 && r.steps?.some((s) => s.old) ? "<p>尝试修复后仍未通过，已保留原规则。</p>" : ""}
      ${stepsHTML(r)}
@@ -1611,6 +1632,8 @@ $("report").onclick = () => {
     respondTime: r.respondTime,
     失效分组: r.tags,
     入口结果: r.branches,
+    部分通过的入口: passedModes(r).length ? passedModes(r) : undefined,
+    换书后通过: matchesFilter(r, "resampled") || undefined,
     关键词: r.key,
     抽查书名: r.book,
     原因: r.error,
