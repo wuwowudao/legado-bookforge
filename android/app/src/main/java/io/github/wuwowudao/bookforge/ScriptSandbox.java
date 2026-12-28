@@ -1,10 +1,12 @@
 package io.github.wuwowudao.bookforge;
 
 import android.content.Context;
+import android.os.RemoteException;
 import androidx.javascriptengine.IsolateStartupParameters;
 import androidx.javascriptengine.JavaScriptIsolate;
 import androidx.javascriptengine.JavaScriptSandbox;
 
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -12,6 +14,9 @@ import java.util.concurrent.TimeUnit;
 public final class ScriptSandbox {
     private static volatile Context context;
     static volatile boolean nativeOnly;
+    // Older AndroidX providers transport strings over the shared Binder buffer.
+    // Larger jobs go directly to the isolated socket-based QuickJS service.
+    static final int SYSTEM_PROGRAM_LIMIT = 192 * 1024;
     private static volatile Boolean systemReady;
     private static RuleChannel fallback;
     private static JavaScriptSandbox engine;
@@ -22,7 +27,10 @@ public final class ScriptSandbox {
     }
 
     public static synchronized String evaluate(String program) throws Exception {
-        if (!nativeOnly && systemReady == null) {
+        boolean small = program.length() <= SYSTEM_PROGRAM_LIMIT;
+        if (program.length() > RuleChannel.INPUT_LIMIT)
+            throw new IllegalArgumentException("脚本输入过长");
+        if (!nativeOnly && small && systemReady == null) {
             try {
                 // A provider may advertise support and crash on the very first evaluation.
                 systemReady = JavaScriptSandbox.isSupported() && "ready".equals(evaluateSystem("'ready'"));
@@ -32,8 +40,22 @@ public final class ScriptSandbox {
                 systemReady = false;
             }
         }
-        // Never replay user code on another engine after a script error or timeout.
-        if (!nativeOnly && Boolean.TRUE.equals(systemReady)) return evaluateSystem(program);
+        if (!nativeOnly && small && Boolean.TRUE.equals(systemReady)) {
+            try {
+                return evaluateSystem(program);
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception | LinkageError ex) {
+                // Do not repeat a timed-out or invalid script. Only retry a lost
+                // transport. Neither process can perform host I/O on its own.
+                systemReady = false;
+                if (!transportLost(ex)) throw ex;
+            }
+        }
+        if (fallback != null && fallback.disconnected()) {
+            fallback.close(context);
+            fallback = null;
+        }
         if (fallback == null) fallback = new RuleChannel();
         try {
             return fallback.evaluate(context, program);
@@ -42,6 +64,14 @@ public final class ScriptSandbox {
             fallback = null;
             throw e;
         }
+    }
+
+    static boolean transportLost(Throwable error) {
+        if (error instanceof ExecutionException && error.getCause() != null)
+            error = error.getCause();
+        return error instanceof RemoteException || error instanceof IllegalStateException
+                || error instanceof UnsupportedOperationException || error instanceof LinkageError
+                || "androidx.javascriptengine.SandboxDeadException".equals(error.getClass().getName());
     }
 
     static String provider() {

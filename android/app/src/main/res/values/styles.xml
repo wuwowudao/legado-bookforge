@@ -1,14 +1,23 @@
 <resources>
     <string name="app_name">书源工坊</string>
     <string name="native_check">原生直检</string>
-    <color name="teal">#0B665B</color>
+    <color name="brand">#0775F3</color>
+    <color name="canvas">#F2F5FA</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="ink">#17191F</color>
+    <color name="muted">#606B7C</color>
+    <color name="link">#0069D9</color>
+    <color name="tint">#DFEDFF</color>
+    <color name="positive">#108352</color>
+    <color name="negative">#C33731</color>
+    <color name="divider">#E2E7EF</color>
     <style name="Bookforge" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">@color/teal</item>
+        <item name="android:colorAccent">@color/link</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FFFFFF</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:navigationBarColor">@color/canvas</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">#F5F7F4</item>
+        <item name="android:windowBackground">@color/canvas</item>
         <item name="android:fontFamily">sans</item>
     </style>
 </resources>

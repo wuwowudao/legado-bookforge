@@ -44,10 +44,14 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
+          # Exercise WebView on the software renderer. Host graphics translation
+          # can disconnect the emulator during the multi-MiB bridge test.
+          emulator-options: -no-window -gpu off -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -memory 6144
           profile: pixel_6
           disable-animations: true
           script: |
             adb shell getconf PAGE_SIZE
+            adb shell head -n 3 /proc/meminfo
             cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest
       - name: 核对测试包签名和包名
         shell: bash
@@ -79,7 +83,7 @@ jobs:
           target: google_apis_ps16k
           avd-name: bookforge16k
           # The x86_64 16 KiB emulator exhausted RAM during WebView startup at the default size.
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 6144
+          emulator-options: -no-window -gpu off -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -memory 6144
           profile: pixel_6
           disable-animations: true
           script: |
@@ -95,6 +99,21 @@ jobs:
           path: android/app/build/outputs/apk/release/*-unsigned.apk
           if-no-files-found: error
           retention-days: 7
+      - name: 记录模拟器异常退出信息
+        if: failure()
+        run: |
+          free -h
+          sudo dmesg | grep -Ei 'qemu|emulator|oom-kill|out of memory|segfault' | tail -30 || true
+      - name: 保存本地复现用测试包
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostic-only
+          path: |
+            android/preview-before.sha256
+            android/app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: ignore
+          retention-days: 1
       - name: 保存失败诊断
         if: failure()
         uses: actions/upload-artifact@v4

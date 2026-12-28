@@ -109,6 +109,14 @@ public class MobileTest {
         }
     }
 
+    @Test public void transportFaultsAreSeparateFromScriptErrors() {
+        assertTrue(ScriptSandbox.transportLost(new java.util.concurrent.ExecutionException(
+                new android.os.DeadObjectException())));
+        assertFalse(ScriptSandbox.transportLost(new java.util.concurrent.TimeoutException()));
+        assertFalse(ScriptSandbox.transportLost(new java.util.concurrent.ExecutionException(
+                new IllegalArgumentException("script"))));
+    }
+
     @Test public void fallbackEvaluatesPackagedRuleWorker() throws Exception {
         android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String worker = MainActivity.runtime(ctx).getModule("js_worker").get("RUNTIME").toString();
@@ -128,6 +136,10 @@ public class MobileTest {
             job.put("script", "java.ajax('/books')");
             String request = channel.evaluate(ctx, "globalThis.__job=" + job + ";" + worker);
             assertTrue(new org.json.JSONObject(request).has("host"));
+            job.put("script", "result.missing.key");
+            String error = channel.evaluate(ctx, "globalThis.__job=" + job + ";" + worker);
+            assertEquals("type", new org.json.JSONObject(error).getString("scriptError"));
+            assertFalse(error.contains("missing"));
         } finally {
             channel.close(ctx);
         }
@@ -375,6 +387,30 @@ public class MobileTest {
             eval(activity, "$('ngAction').click()");
             waitFor(activity, "rows[0].status==='passed' && !!rows[0].deviceAt && !document.querySelector('dialog').open");
             assertEquals(Integer.valueOf(2), fixture.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test public void appearanceAndEditorSurviveViewChanges() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "document.getElementById('work')?.getAttribute('aria-pressed')==='true'");
+            assertEquals("true", eval(activity, "(() => {"
+                    + "const root=document.documentElement, before=root.dataset.theme;"
+                    + "const pref=localStorage.getItem('bookforge.appearance');"
+                    + "try {"
+                    + "$('theme').click();"
+                    + "if(root.dataset.theme===before || root.dataset.theme!==localStorage.getItem('bookforge.appearance')) return false;"
+                    + "const input=$('urls'), height=input.clientHeight;"
+                    + "input.value=Array.from({length:200},(_,i)=>'https://example.org/'+i).join('\\n');"
+                    + "input.dispatchEvent(new Event('input'));input.scrollTop=input.scrollHeight;"
+                    + "input.dispatchEvent(new Event('scroll'));"
+                    + "if(input.scrollTop<=0 || Math.abs(input.scrollTop-$('lines').scrollTop)>1) return false;"
+                    + "$('verify').click();$('work').click();"
+                    + "return input.clientHeight===height && $('count').textContent==='200'"
+                    + " && root.dataset.theme!==before && $('verify').getAttribute('aria-pressed')==='false';"
+                    + "} finally {"
+                    + "if(pref===null) localStorage.removeItem('bookforge.appearance');"
+                    + "else localStorage.setItem('bookforge.appearance',pref);"
+                    + "}})()"));
         }
     }
 

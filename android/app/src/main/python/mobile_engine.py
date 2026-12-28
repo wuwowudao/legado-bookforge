@@ -19,7 +19,7 @@ def isolated_eval(payload):
     from java import jclass
 
     sandbox = jclass("io.github.wuwowudao.bookforge.ScriptSandbox")
-    # Only a JSON string enters the isolated V8 process, never the app bridge.
+    # Only a JSON string enters the isolated script process, never the app bridge.
     program = (
         "globalThis.__job=JSON.parse(" + json.dumps(payload.decode()) + ");" + RUNTIME
     )
@@ -29,13 +29,13 @@ def isolated_eval(payload):
         # Report infrastructure errors without exposing user script text.
         if isinstance(exc, jclass("java.util.concurrent.TimeoutException")):
             raise Unsupported("独立脚本沙箱超时，未能确认书源是否可用") from None
+        if isinstance(exc, jclass("java.io.IOException")):
+            raise Unsupported("脚本进程连接中断，可仅复测异常项") from None
+        if isinstance(exc, jclass("java.lang.IllegalArgumentException")):
+            raise Unsupported("脚本输入或返回值超过执行上限") from None
         if isinstance(exc, jclass("java.util.concurrent.ExecutionException")):
-            cause = exc.getCause()
-            if cause and cause.getClass().getSimpleName() == "SandboxDeadException":
-                raise Unsupported(
-                    "系统脚本沙箱已退出，请更新 Android System WebView"
-                ) from None
-        raise Unsupported("独立脚本沙箱未能执行此规则，请检查脚本或系统组件") from None
+            raise Unsupported("系统脚本进程执行中断，后续规则改用内置引擎") from None
+        raise Unsupported("本次脚本未完成，可仅复测异常项") from None
 
 
 def check(item, preflight=False, explain=False):

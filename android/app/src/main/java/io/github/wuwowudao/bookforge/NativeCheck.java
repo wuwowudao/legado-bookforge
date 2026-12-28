@@ -4,6 +4,13 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.widget.ImageView;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.net.Uri;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -11,6 +18,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -33,13 +41,14 @@ import java.util.concurrent.ExecutorService;
 /** A local check remains available even when loading the WebView provider crashes the app. */
 final class NativeCheck extends LinearLayout {
     static final int IMPORT = 13;
-    private static final int TEAL = 0xff0b665b, INK = 0xff193b38, GRAY = 0xff526966;
+    private final int link, ink, muted, panel;
     private final MainActivity activity;
     private final ExecutorService workers;
     private final ArrayList<Row> rows = new ArrayList<>();
     private final Adapter adapter = new Adapter();
     private final TextView summary, hint;
     private final EditText key;
+    private final CheckBox publicDns;
     private final Button load, run, retry, reload, export;
     private final ProgressBar progress;
     private volatile boolean cancelled;
@@ -85,24 +94,45 @@ final class NativeCheck extends LinearLayout {
         this.activity = activity;
         this.workers = workers;
         setOrientation(VERTICAL);
-        setBackgroundColor(0xfff5f8f6);
+        ink = activity.getColor(R.color.ink);
+        muted = activity.getColor(R.color.muted);
+        link = activity.getColor(R.color.link);
+        panel = activity.getColor(R.color.panel);
+        setBackgroundColor(activity.getColor(R.color.canvas));
         setPadding(dp(16), dp(12), dp(16), dp(8));
 
         LinearLayout top = bar();
-        TextView title = label("原生直检", 22, INK);
+        TextView title = label("原生直检", 25, ink);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(title, new LayoutParams(0, -2, 1));
         reload = button(top, "重新加载", false, v -> confirm(reopen));
         reload.setTag("reloadPage");
-        addView(label("这里可直接检验书源。若完整界面打不开，请更新系统 WebView 后重新加载。", 14, GRAY));
+        TextView subtitle = label("导入书源，分别检验搜索和发现入口。完整界面无法打开时，请更新系统 WebView。", 13, muted);
+        subtitle.setPadding(dp(2), dp(5), dp(2), dp(13));
+        addView(subtitle);
         key = new EditText(activity);
         key.setSingleLine();
         key.setHint("搜索关键词（可选）");
         key.setTextSize(15);
+        key.setBackground(rounded(panel, 15));
+        key.setPadding(dp(15), 0, dp(15), 0);
+        key.setTextColor(ink);
+        key.setHintTextColor(muted);
+        key.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         key.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
         addView(key, new LayoutParams(-1,dp(48)));
 
+        publicDns = new CheckBox(activity);
+        publicDns.setTag("nativeDns");
+        publicDns.setText("解析异常时用阿里公共 DNS 复查域名");
+        publicDns.setTextColor(muted);
+        publicDns.setTextSize(12);
+        publicDns.setChecked(activity.getPreferences(0).getBoolean("publicDns", false));
+        publicDns.setOnCheckedChangeListener((button, checked) ->
+                activity.getPreferences(0).edit().putBoolean("publicDns", checked).apply());
+        addView(publicDns);
         LinearLayout primary = bar();
+        primary.setPadding(0,dp(7),0,0);
         load = button(primary, "导入 JSON", false, v -> confirm(this::pick));
         run = button(primary, "开始直检", true, v -> {
             if (busy) stop();
@@ -113,23 +143,43 @@ final class NativeCheck extends LinearLayout {
             } else start(new ArrayList<>(rows));
         });
         run.setTag("nativeRun");
-        summary = label("", 15, INK);
+        summary = label("", 14, ink);
         summary.setTag("nativeSummary");
         summary.setPadding(0,dp(10),0,dp(6));
         addView(summary);
         progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         addView(progress, new LayoutParams(-1,dp(6)));
-        hint = label("导入后点击开始，按原顺序逐条检验。", 13, GRAY);
+        hint = label("导入后点击开始，按原顺序逐条检验。", 13, muted);
         hint.setMaxLines(2);
         hint.setEllipsize(TextUtils.TruncateAt.END);
         hint.setPadding(0,dp(6),0,dp(6));
         addView(hint);
         ListView list = new ListView(activity);
         list.setTag("nativeList");
+        list.setBackground(rounded(panel, 18));
+        list.setClipToOutline(true);
+        list.setDivider(new ColorDrawable(activity.getColor(R.color.divider)));
+        list.setDividerHeight(1);
+        list.setDrawSelectorOnTop(true);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, v, position, id) -> details(rows.get(position)));
         addView(list, new LayoutParams(-1,0,1));
+        LinearLayout empty = new LinearLayout(activity);
+        empty.setGravity(Gravity.CENTER);
+        empty.setOrientation(VERTICAL);
+        empty.setBackground(rounded(panel, 18));
+        ImageView mark = new ImageView(activity);
+        mark.setImageResource(R.drawable.book);
+        mark.setBackground(rounded(activity.getColor(R.color.brand), 15));
+        empty.addView(mark, new LayoutParams(dp(48), dp(48)));
+        TextView tip = label("等待添加书源", 15, muted);
+        tip.setGravity(Gravity.CENTER);
+        tip.setPadding(0,dp(8),0,0);
+        empty.addView(tip);
+        addView(empty, new LayoutParams(-1,0,1));
+        list.setEmptyView(empty);
         LinearLayout bottom = bar();
+        bottom.setPadding(0,dp(8),0,0);
         retry = button(bottom, "仅复测异常", false, v -> {
             ArrayList<Row> issues = new ArrayList<>();
             for (Row row : rows) if (row.issue()) issues.add(row);
@@ -158,20 +208,28 @@ final class NativeCheck extends LinearLayout {
         return line;
     }
 
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radius));
+        return background;
+    }
+
     private Button button(LinearLayout line, String text, boolean accent, OnClickListener action) {
         Button b = new Button(activity);
         b.setAllCaps(false);
         b.setText(text);
         b.setTextSize(15);
-        b.setTextColor(accent ? 0xffffffff : TEAL);
+        b.setTextColor(accent ? 0xffffffff : link);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setStateListAnimator(null);
         b.setOnClickListener(action);
         b.setPadding(dp(5),0,dp(5),0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(accent ? TEAL : 0xffe0eee9);
-        bg.setCornerRadius(dp(10));
-        b.setBackground(bg);
-        LayoutParams lp = new LayoutParams(0,dp(48),1);
-        lp.setMargins(dp(3),dp(5),dp(3),dp(5));
+        int fill = activity.getColor(accent ? R.color.brand : R.color.tint);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x27619af3),
+                rounded(fill,24),null));
+        LayoutParams lp = new LayoutParams(0,dp(46),1);
+        lp.setMargins(line.getChildCount() > 0 ? dp(10) : 0,dp(5),0,dp(5));
         line.addView(b,lp);
         return b;
     }
@@ -259,6 +317,7 @@ final class NativeCheck extends LinearLayout {
         cancelled = false;
         busy = true;
         String word = key.getText().toString().trim();
+        boolean recoverDns = publicDns.isChecked();
         // Keep the previous evidence visible until a new result replaces it.
         for (Row r : selected) r.queued = true;
         refresh();
@@ -268,7 +327,7 @@ final class NativeCheck extends LinearLayout {
                 post(() -> hint.setText("正在检验 #" + r.index + "  " + r.name()));
                 try {
                     String text = MainActivity.runtime(activity.getApplicationContext()).getModule("native_check")
-                            .callAttr("direct", r.source.toString(), word).toString();
+                            .callAttr("direct", r.source.toString(), word, recoverDns).toString();
                     JSONObject result = new JSONObject(text);
                     String status = result.getString("status");
                     String detail = describe(result);
@@ -342,6 +401,7 @@ final class NativeCheck extends LinearLayout {
         enable(export,idle && passed > 0);
         enable(run,!reading && !rows.isEmpty() && !(busy && cancelled));
         key.setEnabled(idle);
+        publicDns.setEnabled(idle);
         run.setText(busy ? "停止" : done == 0 ? "开始直检" :
                 done < rows.size() ? "继续直检" : "重新直检");
         adapter.notifyDataSetChanged();
@@ -353,12 +413,17 @@ final class NativeCheck extends LinearLayout {
         @Override public long getItemId(int position) { return rows.get(position).index; }
         @Override public View getView(int pos, View recycled, ViewGroup parent) {
             Row r = getItem(pos);
-            TextView v = recycled == null ? label("",15,INK) : (TextView) recycled;
-            v.setPadding(dp(6),dp(14),dp(6),dp(14));
-            v.setTextColor(r.pending() ? GRAY : "passed".equals(r.status) ? TEAL : "failed".equals(r.status) ? 0xff923b22 : INK);
-            v.setMaxLines(2);
+            TextView v = recycled == null ? label("",15,ink) : (TextView) recycled;
+            v.setPadding(dp(14),dp(12),dp(14),dp(12));
+            v.setMaxLines(3);
             v.setEllipsize(TextUtils.TruncateAt.END);
-            v.setText("#" + r.index + "　" + r.title() + "　" + r.name());
+            int color = r.pending() ? muted : "passed".equals(r.status)
+                    ? activity.getColor(R.color.positive) : "failed".equals(r.status)
+                    ? activity.getColor(R.color.negative) : link;
+            String status = r.title();
+            SpannableString text = new SpannableString(status + "  ·  #" + r.index + "\n" + r.name());
+            text.setSpan(new ForegroundColorSpan(color),0,status.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            v.setText(text);
             return v;
         }
     }

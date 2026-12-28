@@ -62,7 +62,7 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     assert made["status"] == "made", made
     source = made["source"]
     assert source["bookSourceGroup"]
-    no_search = {**source, "searchUrl": ""}
+    no_search = {**source, "searchUrl": "", "ruleContent": source["ruleContent"].copy()}
     result = json.loads(native_direct(json.dumps(no_search), ""))
     assert result["status"] == "passed" and len(result["steps"]) == 4, result
     assert "book" not in result and "key" not in result
@@ -96,3 +96,42 @@ try:
     assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
 finally:
     current.reset(token)
+
+# Run the actual Android script and network adapters with local fixtures.
+from rule_context import Unsupported
+from fetch import _dns_answers
+token = current.set(Session(home, "春天", False))
+try:
+    assert calculate("java.get('key') + ':' + java.get('page')") == "春天:1"
+    assert calculate("JSON.parse(result).name", '\ufeff{"name":"春天"}') == "春天"
+    assert calculate("atob(btoa('abc'))") == "abc"
+    # Larger than the V8 Binder budget. Must use the isolated socket worker.
+    assert calculate("result.length", "x" * 300000) == 300000
+    try:
+        calculate("JSON.parse(result)", "not-private-data")
+        raise AssertionError("bad response was accepted")
+    except Unsupported as exc:
+        assert "JSON" in str(exc) and "private" not in str(exc), str(exc)
+    assert calculate("result.trim()", "  恢复  ") == "恢复"
+finally:
+    current.reset(token)
+
+answer = {"Status": 0, "Question": {"name": "books.example.org.", "type": 1},
+          "Answer": [{"name": "books.example.org.", "type": 1, "data": "93.184.216.34"}]}
+def resolve_again(host, end):
+    return _dns_answers(host, answer)
+
+def pinned_fixture(request, end, parsed, proxy, ip):
+    assert ip == "93.184.216.34" and not proxy
+    return request.url, pages[request.url]
+
+with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch.socket.getaddrinfo", return_value=[(2,1,6,"",("0.0.0.0",0))]), \
+        patch("fetch._query_public_dns", side_effect=resolve_again) as public, \
+        patch("fetch._download_at", side_effect=pinned_fixture):
+    blocked = run("check", source=no_search, options={"independent": True})
+    assert blocked["status"] == "unsupported", blocked
+    public.assert_not_called()
+    recovered = json.loads(native_direct(json.dumps(no_search), "", True))
+    assert recovered["status"] == "passed", recovered
+    assert len(recovered["steps"]) == 4 and public.call_count == 1

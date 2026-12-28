@@ -24,6 +24,7 @@ from expressions import (
 from fetch import (
     FetchTimeout,
     HTTPStatusProblem,
+    PublicAddressUnavailable,
     Problem,
     Reader,
     Request,
@@ -148,6 +149,7 @@ DEFAULTS = {
     "skipEmptySearch": True,
     "timeout": 180,
     "independent": False,
+    "publicDns": False,
 }
 
 
@@ -852,7 +854,7 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
     except (ValueError, RecursionError) as exc:
         stage = ctx["stage"]
         error = str(exc) if isinstance(exc, Problem) else "书源中的链接或字段格式有误"
-        if isinstance(exc, WebViewUnavailable):
+        if isinstance(exc, (WebViewUnavailable, PublicAddressUnavailable)):
             status, tag = "unsupported", "暂不支持"
         elif isinstance(exc, Unsupported):
             status, tag = "unsupported", "暂不支持"
@@ -1011,6 +1013,7 @@ def verify(
     read = None if preflight else reader or Reader(timeout=opts["timeout"])
     if hasattr(read, "structured") and reader is None:
         read.structured = True
+        read.public_dns = opts["publicDns"]
     changes, patch = {}, {}
 
     def scan(allow):
