@@ -2,6 +2,12 @@
 
 **[下载已签名的 APK](https://github.com/wuwowudao/legado-bookforge/releases/latest)** · [构建记录](https://github.com/wuwowudao/legado-bookforge/actions/workflows/android.yml) · [反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new?template=problem.yml)
 
+### 更新到 v0.5.9
+
+- 正在使用 v0.3.0 正式版时，直接安装 `legado-bookforge-0.5.9.apk` 即可，无需先卸载。可长按「书源工坊」图标进入「原生直检」。
+- 「书源工坊测试版」与正式版可同时安装，两者不共享应用数据。需要迁移的书源请在测试版导出 JSON，再在正式版导入。
+- 从 v0.2.0 或更早版本升级时，请先导出需要保留的内容。旧签名与当前签名不同，无法直接覆盖安装。
+
 ### 在工坊内直接检验
 
 进入「书源检验」并导入原始书源 JSON。选择检验项目和筛选范围后，点「工坊直检」。按钮里的数字包括所有分页。原有结果会被本次检验替换，无需开启其他应用或配置端口。若要保留旧报告，请先导出。
