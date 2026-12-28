@@ -109,6 +109,14 @@ public class MobileTest {
         }
     }
 
+    @Test public void transportFaultsAreSeparateFromScriptErrors() {
+        assertTrue(ScriptSandbox.transportLost(new java.util.concurrent.ExecutionException(
+                new android.os.DeadObjectException())));
+        assertFalse(ScriptSandbox.transportLost(new java.util.concurrent.TimeoutException()));
+        assertFalse(ScriptSandbox.transportLost(new java.util.concurrent.ExecutionException(
+                new IllegalArgumentException("script"))));
+    }
+
     @Test public void fallbackEvaluatesPackagedRuleWorker() throws Exception {
         android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String worker = MainActivity.runtime(ctx).getModule("js_worker").get("RUNTIME").toString();
@@ -128,6 +136,10 @@ public class MobileTest {
             job.put("script", "java.ajax('/books')");
             String request = channel.evaluate(ctx, "globalThis.__job=" + job + ";" + worker);
             assertTrue(new org.json.JSONObject(request).has("host"));
+            job.put("script", "result.missing.key");
+            String error = channel.evaluate(ctx, "globalThis.__job=" + job + ";" + worker);
+            assertEquals("type", new org.json.JSONObject(error).getString("scriptError"));
+            assertFalse(error.contains("missing"));
         } finally {
             channel.close(ctx);
         }

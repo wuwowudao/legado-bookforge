@@ -162,6 +162,15 @@ $("help").onclick = () =>
 const checks = Object.fromEntries(
   Array.from($("options").querySelectorAll("input"), (el) => [el.name, el]),
 );
+// Explicit local preference. Imported sources and past tasks must not enable it.
+try {
+  $("publicDns").checked = localStorage.getItem("bookforge.publicDns") === "yes";
+} catch { /* No persistent permission in a restricted browser. */ }
+$("publicDns").onchange = () => {
+  try {
+    localStorage.setItem("bookforge.publicDns", $("publicDns").checked ? "yes" : "no");
+  } catch { /* Use the switch for the current session. */ }
+};
 function readSettings() {
   return {
     ...Object.fromEntries(
@@ -844,6 +853,10 @@ function render() {
   $("directCheck").disabled = busy || importing || !check || !current.length;
   $("directCheck").textContent = "工坊直检" + (check && current.length ? " (" + current.length + ")" : "");
   const issues = check ? current.filter(hasIssue).length : 0;
+  const pendingCount = check ? current.filter(r => r.status === "pending").length : 0;
+  $("continueDirect").hidden = !pendingCount || pendingCount === current.length;
+  $("continueDirect").disabled = busy || importing || !pendingCount;
+  $("continueDirect").textContent = "继续直检 (" + pendingCount + ")";
   $("retryIssues").hidden = !issues;
   $("retryIssues").disabled = busy || importing || !issues;
   $("retryIssues").textContent = "仅复测异常 (" + issues + ")";
@@ -1040,6 +1053,7 @@ function lock() {
     "checkKey",
     "repair",
     "retryTimeout",
+    "publicDns",
     "lookup",
     "emptyQueue",
     "checkStart",
@@ -1361,7 +1375,7 @@ function requestFor(r, repair, rules, independent = false) {
     source,
     key: $("checkKey").value.trim(),
     repair,
-    options: { ...readSettings(), independent },
+    options: { ...readSettings(), independent, publicDns: $("publicDns").checked },
   };
 }
 async function post(endpoint, value) {
@@ -1622,6 +1636,8 @@ $("preflight").onclick = () =>
     true,
   );
 $("directCheck").onclick = () => batch(visible(), false, [], false, true);
+$("continueDirect").onclick = () =>
+  batch(visible().filter(r => r.status === "pending"), false, [], false, true);
 $("retryIssues").onclick = () => batch(visible().filter(hasIssue), false, [], false, true);
 $("diagnostic").onclick = async () => {
   const selected = visible().filter(r => r.direct);
@@ -1656,6 +1672,7 @@ $("report").onclick = () => {
     首轮超时记录: r.firstTimeout,
     复测后通过: r.firstTimeout ? ["passed", "fixed"].includes(r.status) : undefined,
     仅规则预检: r.preflight,
+    允许公网DNS复查: r.options?.publicDns,
     检验方式: r.direct ? "工坊直检" : r.deviceAt ? "客户端回执" : r.preflight ? "预检" : "常规检验",
     直检时间: r.direct ? r.directAt : undefined,
     已完成步骤: r.completedSteps,

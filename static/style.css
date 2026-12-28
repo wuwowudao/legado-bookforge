@@ -161,7 +161,7 @@ article,dialog {
 .heading { min-height: 36px; }
 h2 { font-weight: 680; font-size: 21px; letter-spacing: -.55px; gap: 10px; line-height: 1.36; }
 h2 svg { color: var(--accent); width: 23px; height: 23px; stroke-width: 2; }
-.heading button,.outline,#pages button,#directCheck,#retryIssues,#onlyDiscovery,#retry {
+.heading button,.outline,#pages button,#directCheck,#continueDirect,#retryIssues,#onlyDiscovery,#retry {
   min-height: 35px;
   padding: 6px 13px;
   background: var(--blue);

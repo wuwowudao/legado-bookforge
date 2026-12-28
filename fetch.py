@@ -30,6 +30,10 @@ class FetchTimeout(Problem):
     pass
 
 
+class PublicAddressUnavailable(Problem):
+    """The current network did not supply a usable public address."""
+
+
 class WebViewUnavailable(Problem):
     pass
 
@@ -37,7 +41,9 @@ class WebViewUnavailable(Problem):
 def _render_web_view(url, script, wait_ms, html=None):
     if not (hasattr(sys, "getandroidapilevel") or sys.platform == "android"):
         raise WebViewUnavailable("WebView 规则需要在安卓端检验")
-    resolve(urlsplit(clean(url)).hostname)
+    host = urlsplit(clean(url)).hostname
+    if html is None:
+        resolve(host)
     from java import jclass
 
     try:
@@ -93,21 +99,126 @@ PROXY_POOLS = (
 )
 
 
-def _public_addresses(host):
+def _is_public(ip):
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_public(ip.ipv4_mapped)
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            return _is_public(ipaddress.IPv4Address(int(ip) & 0xffffffff))
+        if ip.is_site_local or ip.sixtofour is not None or ip.teredo is not None:
+            return False
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback)
+
+
+def _dns_name(host):
+    # Never send local names, numeric IP spellings or source URLs to a resolver.
+    host = host.removesuffix(".").lower()
+    if not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+        return False
+    return len(host) <= 253 and not host.endswith((
+        ".local", ".localhost", ".lan", ".internal", ".home", ".localdomain",
+        ".corp", ".arpa", ".invalid", ".test", ".onion", ".example",
+    ))
+
+
+def _query_public_dns(host, end):
+    # A fixed TLS endpoint independent of the failing local DNS. No redirects,
+    # page path, cookies, headers, search terms or credentials from the source.
+    name = host.removesuffix(".").lower()
+    if not _dns_name(name) or end <= time.monotonic():
+        return ()
+    tls = {}
+    if bundle := os.getenv("SSL_CERT_FILE"):
+        tls["ca_certs"] = bundle
+    resolver = "dns.alidns.com"
+    pool = urllib3.HTTPSConnectionPool(
+        "223.5.5.5", 443, server_hostname=resolver, assert_hostname=resolver,
+        cert_reqs="CERT_REQUIRED", **tls,
+    )
+    try:
+        response = pool.request(
+            "GET", f"/resolve?name={name}&type=A",
+            headers={"Host": resolver, "Accept": "application/dns-json", "Accept-Encoding": "identity"},
+            timeout=urllib3.Timeout(total=min(4, max(0.1, end - time.monotonic()))),
+            retries=False, redirect=False, preload_content=False,
+        )
+        try:
+            if response.status != 200:
+                return ()
+            raw = response.read(65537, decode_content=False)
+        finally:
+            response.close()
+        if len(raw) > 65536:
+            return ()
+        return _dns_answers(name, json.loads(raw))
+    except (OSError, urllib3.exceptions.HTTPError, ValueError, RecursionError):
+        return ()
+    finally:
+        pool.close()
+
+
+def _dns_answers(name, data):
+    if not isinstance(data, dict) or data.get("Status") != 0 or data.get("TC"):
+        return ()
+    question = data.get("Question")
+    if isinstance(question, list):
+        question = question[0] if len(question) == 1 else None
+    if not isinstance(question, dict) or question.get("type") != 1:
+        return ()
+    if str(question.get("name")).lower().removesuffix(".") != name:
+        return ()
+    records = data.get("Answer")
+    if not isinstance(records, list) or len(records) > 128:
+        return ()
+    aliases, addresses = {}, {}
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        owner = str(item.get("name")).lower().removesuffix(".")
+        value = str(item.get("data"))
+        if item.get("type") == 5:
+            aliases[owner] = value.lower().removesuffix(".")
+        elif item.get("type") == 1:
+            try:
+                ip = ipaddress.IPv4Address(value)
+            except ValueError:
+                continue
+            if _is_public(ip):
+                addresses.setdefault(owner, []).append(str(ip))
+    for _ in range(9):
+        if name in addresses:
+            return tuple(dict.fromkeys(addresses[name]))
+        name = aliases.get(name)
+        if not name or not _dns_name(name):
+            break
+    return ()
+
+
+def _public_addresses(host, *, pinned=False, dns_deadline=None):
     try:
         ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
     except OSError:
-        raise Problem("域名解析失败，请核对网址") from None
+        ips = []
     addresses = [ipaddress.ip_address(ip) for ip in ips]
-    if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
-        for pool, label in PROXY_POOLS:
-            if addresses and all(ip in pool for ip in addresses):
-                raise Problem(
-                    f"域名解析到{label}（{pool}），"
-                    "请关闭代理的 fake-ip 或为该域名设置直连后重试"
-                )
-        raise Problem("禁止访问本机、内网和保留地址")
-    return tuple(dict.fromkeys(ips))
+    public = tuple(dict.fromkeys(str(ip) for ip in addresses if _is_public(ip)))
+    # Mixed answers are usable only if the transport pins the checked IP.
+    # A WebView or forward proxy might resolve the name again.
+    if public and (pinned or all(_is_public(ip) for ip in addresses)):
+        return public
+    if pinned and dns_deadline is not None and _dns_name(host):
+        alternate = _query_public_dns(host, dns_deadline)
+        if alternate:
+            return alternate
+    if not addresses:
+        raise PublicAddressUnavailable("域名解析失败，未取得可连接的公网地址")
+    for pool, label in PROXY_POOLS:
+        if all(ip in pool for ip in addresses):
+            raise PublicAddressUnavailable(f"域名解析到{label}（{pool}），未取得公网地址")
+    if not _dns_name(host):
+        raise Problem("此地址指向本机或内网，只能检验公开网站")
+    if public:
+        raise PublicAddressUnavailable("当前连接方式无法固定到已核对的公网地址")
+    raise PublicAddressUnavailable("域名只返回内网或无效地址，未能连接书源网站")
 
 
 def resolve(host):
@@ -160,23 +271,27 @@ class Request:
         return "GET" if self.body is None else "POST"
 
 
-def download(request, end, addresses):
+def download(request, end, addresses, *, public_dns=False):
     url = request.url
     p = urlsplit(url)
     proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
     if p.hostname not in addresses:
         try:
-            addresses[p.hostname] = _public_addresses(p.hostname)
+            addresses[p.hostname] = _public_addresses(
+                p.hostname, pinned=not proxy, dns_deadline=end if public_dns else None,
+            )
         except Problem as exc:
             # Cloud proxy has its own DNS and private-network isolation.
             if not (
                 proxy
                 and os.getenv("MANAGED_EGRESS") == "1"
-                and "域名解析" in str(exc)
+                and str(exc).startswith("域名解析失败")
                 and re.search(r"\.[a-z]{2,}$", p.hostname)
             ):
                 raise
             addresses[p.hostname] = None
+    if time.monotonic() >= end:
+        raise FetchTimeout("域名解析超时")
     resolved = addresses[p.hostname]
     # Keep the DNS result pinned for this source. On dual-stack mobile
     # networks one family may have no working route. Only retry a GET which
@@ -346,6 +461,7 @@ class Reader:
         self.end = time.monotonic() + timeout
         self.count = 0
         self.structured = False
+        self.public_dns = False
 
     def __call__(self, url):
         request = url if isinstance(url, Request) else Request(url)
@@ -360,7 +476,10 @@ class Reader:
                 raise FetchTimeout("已达到单站时间上限")
             if self.count > 24:
                 raise Problem("已达到单站请求上限")
-            dest, html = download(request, self.end, self.addresses)
+            if self.public_dns:
+                dest, html = download(request, self.end, self.addresses, public_dns=True)
+            else:
+                dest, html = download(request, self.end, self.addresses)
             if html is None:
                 request = dest
                 continue
@@ -401,23 +520,29 @@ class Reader:
     def _rendered(self, start, request):
         if request in self.cache:
             return self.cache[request]
-        if request.body is not None:
-            # Like Legado, send the form exactly once and render the response
-            # using its final URL as the base. Never share rendered POSTs.
-            plain_request = replace(request, web_view=False, web_js="", wait_ms=600)
-            dest, page = self(plain_request)
-            if not isinstance(page, BeautifulSoup):
-                raise WebViewUnavailable("WebView 搜索未返回 HTML")
-            raw = page.__dict__.get("_source_text") or str(page)
-            html = _render_web_view(dest, request.web_js, request.wait_ms, raw)
-            return self._rendered_document(start, dest, html)
-        self.count += 1
-        if time.monotonic() > self.end:
-            raise FetchTimeout("已达到单站时间上限")
-        if self.count > 24:
-            raise Problem("已达到单站请求上限")
-        html = web_view(request.url, request.web_js, request.wait_ms)
-        return self._rendered_document(start, request.url, html)
+        if request.body is None:
+            if time.monotonic() > self.end:
+                raise FetchTimeout("已达到单站时间上限")
+            if self.count >= 24:
+                raise Problem("已达到单站请求上限")
+            self.count += 1
+            try:
+                html = web_view(request.url, request.web_js, request.wait_ms)
+            except PublicAddressUnavailable:
+                # The pre-load DNS check stopped the WebView before any request.
+                # Fetch only from a verified public IP and render offline below.
+                self.count -= 1
+            else:
+                return self._rendered_document(start, request.url, html)
+        # Send a form only once. The renderer blocks network loads for supplied
+        # HTML so that no redirect or subresource can re-resolve a mixed name.
+        plain_request = replace(request, web_view=False, web_js="", wait_ms=600)
+        dest, page = self(plain_request)
+        if not isinstance(page, BeautifulSoup):
+            raise WebViewUnavailable("WebView 未收到可渲染的 HTML")
+        raw = page.__dict__.get("_source_text") or str(page)
+        html = _render_web_view(dest, request.web_js, request.wait_ms, raw)
+        return self._rendered_document(start, dest, html)
 
     def _rendered_document(self, start, url, html):
         if time.monotonic() > self.end:

@@ -5,7 +5,7 @@ import sys
 
 try:
     import quickjs
-except ImportError:  # 安卓端用 WebView 沙箱，不打包 quickjs
+except ImportError:  # Android runs this worker in an isolated V8 or QuickJS process.
     quickjs = None
 
 
@@ -29,7 +29,8 @@ RUNTIME = r"""
         let seed=host.seed;
         Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
       }
-      const get = k => vars[k] ?? '';
+      const get = k => Object.prototype.hasOwnProperty.call(vars,k) ? vars[k] :
+        (k === "key" || k === "page") ? String(env[k] ?? "") : "";
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
       const source = {get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
@@ -499,16 +500,49 @@ RUNTIME = r"""
       env.chapter.isVip = ()=>Boolean(env.chapter.vip);
       env.book.getVariable = k=>get("book:"+k);
       env.book.putVariable = (k,v)=>put("book:"+k,v);
+      // WebView isolates and QuickJS do not supply browser Base64 globals.
+      globalThis.atob ??= text => {
+        const bytes = byteString(text);
+        let result = "";
+        for (let i = 0; i < bytes.length; i += 4096)
+          result += String.fromCharCode(...bytes.slice(i,i+4096));
+        return result;
+      };
+      globalThis.btoa ??= text => {
+        const s = String(text);
+        if (/[^\x00-\xff]/.test(s)) throw new TypeError();
+        return byteValue(Array.from(s, c=>c.charCodeAt(0))).base64;
+      };
+      const parse = JSON.parse;
+      let jsonError;
+      JSON.parse = (text, reviver) => {
+        try {
+          return parse(typeof text === "string" ? text.replace(/^\uFEFF/, "") : text, reviver);
+        } catch (e) {
+          jsonError = e;
+          throw e;
+        }
+      };
       let value;
       try {
         value = (0,eval)(script);
       } catch (error) {
-        if (!pending) throw error;
+        // Never send exception messages, script source or page contents across
+        // the bridge. A pending host operation takes precedence over errors.
+        if (!pending) return toJSON({scriptError:
+          jsonError && error === jsonError ? "json" :
+          error instanceof ReferenceError ? "reference" :
+          error instanceof TypeError ? "type" :
+          error instanceof SyntaxError ? "syntax" :
+          error instanceof RangeError ? "range" : "rule"});
       }
       if (pending) return toJSON({host: pending});
-      const out = toJSON([value ?? "", vars]);
-      if (out.length > 1100000) throw Error("size");
-      return out;
+      try {
+        const out = toJSON([value ?? "", vars]);
+        return out.length > 1100000 ? toJSON({scriptError:"size"}) : out;
+      } catch (_) {
+        return toJSON({scriptError:"result"});
+      }
     })()
     """
 

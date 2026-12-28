@@ -38,6 +38,18 @@ final class RuleChannel implements ServiceConnection {
         ready.countDown();
     }
 
+    @Override public void onBindingDied(ComponentName name) {
+        onServiceDisconnected(name);
+    }
+
+    @Override public void onNullBinding(ComponentName name) {
+        onServiceDisconnected(name);
+    }
+
+    boolean disconnected() {
+        return bound && ready.getCount() == 0 && worker == null;
+    }
+
     void close(Context context) {
         if (bound) context.unbindService(this);
         bound = false;

@@ -18,6 +18,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -47,6 +48,7 @@ final class NativeCheck extends LinearLayout {
     private final Adapter adapter = new Adapter();
     private final TextView summary, hint;
     private final EditText key;
+    private final CheckBox publicDns;
     private final Button load, run, retry, reload, export;
     private final ProgressBar progress;
     private volatile boolean cancelled;
@@ -120,6 +122,15 @@ final class NativeCheck extends LinearLayout {
         key.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
         addView(key, new LayoutParams(-1,dp(48)));
 
+        publicDns = new CheckBox(activity);
+        publicDns.setTag("nativeDns");
+        publicDns.setText("解析异常时用阿里公共 DNS 复查域名");
+        publicDns.setTextColor(muted);
+        publicDns.setTextSize(12);
+        publicDns.setChecked(activity.getPreferences(0).getBoolean("publicDns", false));
+        publicDns.setOnCheckedChangeListener((button, checked) ->
+                activity.getPreferences(0).edit().putBoolean("publicDns", checked).apply());
+        addView(publicDns);
         LinearLayout primary = bar();
         primary.setPadding(0,dp(7),0,0);
         load = button(primary, "导入 JSON", false, v -> confirm(this::pick));
@@ -306,6 +317,7 @@ final class NativeCheck extends LinearLayout {
         cancelled = false;
         busy = true;
         String word = key.getText().toString().trim();
+        boolean recoverDns = publicDns.isChecked();
         // Keep the previous evidence visible until a new result replaces it.
         for (Row r : selected) r.queued = true;
         refresh();
@@ -315,7 +327,7 @@ final class NativeCheck extends LinearLayout {
                 post(() -> hint.setText("正在检验 #" + r.index + "  " + r.name()));
                 try {
                     String text = MainActivity.runtime(activity.getApplicationContext()).getModule("native_check")
-                            .callAttr("direct", r.source.toString(), word).toString();
+                            .callAttr("direct", r.source.toString(), word, recoverDns).toString();
                     JSONObject result = new JSONObject(text);
                     String status = result.getString("status");
                     String detail = describe(result);
@@ -389,6 +401,7 @@ final class NativeCheck extends LinearLayout {
         enable(export,idle && passed > 0);
         enable(run,!reading && !rows.isEmpty() && !(busy && cancelled));
         key.setEnabled(idle);
+        publicDns.setEnabled(idle);
         run.setText(busy ? "停止" : done == 0 ? "开始直检" :
                 done < rows.size() ? "继续直检" : "重新直检");
         adapter.notifyDataSetChanged();

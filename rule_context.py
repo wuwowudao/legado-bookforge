@@ -16,7 +16,7 @@ from urllib.parse import quote, quote_plus, urlsplit
 from bs4.formatter import HTMLFormatter
 from bs4.dammit import EntitySubstitution
 
-from fetch import FetchTimeout, Problem, Reader
+from fetch import FetchTimeout, Problem, PublicAddressUnavailable, Reader
 
 
 class ScriptFetchError(Problem):
@@ -293,6 +293,16 @@ MAX_HOST_CALLS = 32
 HOST_TIMEOUT = 25.0
 MAX_NET_CALLS = 6
 
+_SCRIPT_ERRORS = {
+    "json": "脚本收到的内容不是有效 JSON，请核对接口返回格式",
+    "reference": "脚本引用了未定义的变量或函数",
+    "type": "脚本读取的字段为空或类型不匹配",
+    "syntax": "脚本语法有误，无法解析",
+    "range": "脚本数据范围或递归层数超限",
+    "size": "脚本输出超过长度上限",
+    "result": "脚本返回的结果无法转换为 JSON",
+}
+
 
 def _run_worker(job):
     payload = json.dumps(job, ensure_ascii=True).encode()
@@ -472,7 +482,7 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
     reader = ctx.reader or Reader(timeout=20)
     try:
         dest, doc = reader(request)
-    except (FetchTimeout, Unsupported):
+    except (FetchTimeout, PublicAddressUnavailable, Unsupported):
         raise
     except Problem as exc:
         raise ScriptFetchError(f"脚本请求失败：{exc}") from None
@@ -795,6 +805,8 @@ def calculate(script, result="", *, root=None, rows=None):
             raise Unsupported("隔离脚本执行超时") from None
         except (subprocess.SubprocessError, OSError, ValueError, RecursionError):
             raise Unsupported("隔离脚本执行失败、超时或依赖未实现的接口") from None
+        if isinstance(reply, dict) and "scriptError" in reply:
+            raise Unsupported(_SCRIPT_ERRORS.get(str(reply["scriptError"]), "书源脚本运行中断"))
         if isinstance(reply, dict) and "host" in reply:
             request = reply["host"]
             key = str(request.get("kind")) + "\u0000" + str(request.get("payload"))

@@ -98,13 +98,14 @@ def project(item):
     return source
 
 
-def direct(raw, key):
+def direct(raw, key, public_dns=False):
     from mobile_engine import dispatch
 
     options = dict.fromkeys(
         ("search", "discovery", "info", "category", "content", "independent"), True
     )
     options["timeout"] = 180
+    options["publicDns"] = bool(public_dns)
     data = {
         "source": project(json.loads(raw)),
         "key": key.strip(),
