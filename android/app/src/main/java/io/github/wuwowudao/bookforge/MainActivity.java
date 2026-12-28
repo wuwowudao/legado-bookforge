@@ -2,7 +2,6 @@ package io.github.wuwowudao.bookforge;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
@@ -11,6 +10,7 @@ import android.os.Bundle;
 
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -50,17 +50,13 @@ public final class MainActivity extends Activity {
     private String exportText;
     private boolean exportHelper;
     WebView web;
+    NativeCheck nativeCheck;
+    private static final String OPENING = "openingWebView";
+    private boolean awaitingPage;
 
-    @Override @SuppressLint("SetJavaScriptEnabled")
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            new AlertDialog.Builder(this).setTitle("请更新系统 WebView")
-                    .setMessage("书源工坊需要较新的 Android System WebView 或 Chrome。更新后请重新启动。")
-                    .setPositiveButton("关闭", (dialog, which) -> finish())
-                    .setOnCancelListener(dialog -> finish()).show();
-            return;
-        }
         ScriptSandbox.init(this);
         WebEngine.init(this);
         FrameLayout container = new FrameLayout(this);
@@ -73,9 +69,39 @@ public final class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
-        web = new WebView(this);
-        container.addView(web);
         setContentView(container);
+        if (getIntent().getBooleanExtra("nativeCheck", false) ||
+                getPreferences(MODE_PRIVATE).getBoolean(OPENING, false)) {
+            showReload(container);
+        } else {
+            openPage(container);
+        }
+    }
+
+    private void pageReady() {
+        if (!awaitingPage) return;
+        awaitingPage = false;
+        getPreferences(MODE_PRIVATE).edit().remove(OPENING).apply();
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "ApplySharedPref"})
+    private void openPage(FrameLayout container) {
+        // A native crash during provider startup kills the whole app, before
+        // onRenderProcessGone can run. Persist only a bit, never the document.
+        awaitingPage = true;
+        getPreferences(MODE_PRIVATE).edit().putBoolean(OPENING, true).commit();
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                showReload(container);
+                return;
+            }
+            web = new WebView(this);
+        } catch (RuntimeException | LinkageError e) {
+            showReload(container);
+            return;
+        }
+        ScriptSandbox.nativeOnly = WebEngine.nativeOnly = false;
+        container.addView(web);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -84,8 +110,18 @@ public final class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         CookieManager.getInstance().setAcceptCookie(false);
         web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view != web) return true;
+                web = null;
+                picker = null;
+                container.removeView(view);
+                container.post(view::destroy);
+                if (!isFinishing() && !isDestroyed()) showReload(container);
                 return true;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                return req.isForMainFrame() ||
+                        !(ORIGIN + "/static/legado-device.html").equals(req.getUrl().toString());
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 return resource(req.getUrl());
@@ -110,23 +146,42 @@ public final class MainActivity extends Activity {
         });
         WebViewCompat.addWebMessageListener(web, "Bookforge", Collections.singleton(ORIGIN),
                 (view, msg, origin, main, reply) -> {
-                    if (main && ORIGIN.equals(origin.toString())) handle(msg.getData(), reply);
+                    if (view == web && main && ORIGIN.equals(origin.toString())) {
+                        pageReady();
+                        handle(view, msg.getData(), reply);
+                    }
                 });
         web.loadUrl(ORIGIN + "/");
     }
 
+    private void showReload(FrameLayout container) {
+        if (nativeCheck != null) return;
+        ScriptSandbox.nativeOnly = WebEngine.nativeOnly = true;
+        nativeCheck = new NativeCheck(this, workers, () -> {
+            if (isFinishing() || isDestroyed() || web != null) return;
+            nativeCheck = null;
+            container.removeAllViews();
+            openPage(container);
+        });
+        container.addView(nativeCheck);
+    }
+
     private WebResourceResponse resource(Uri uri) {
         String path = uri.getPath();
+        boolean devicePage = (ORIGIN + "/static/legado-device.html").equals(uri.toString());
         if ("https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getAuthority())
-                && path != null && path.matches("/(|mobile\\.(js|css)|static/(main\\.js|style\\.css|book\\.svg|hills\\.svg))")) {
+                && path != null && (devicePage || path.matches("/(|mobile\\.(js|css)|static/(main\\.js|style\\.css|book\\.svg|hills\\.svg))"))) {
             String name = path.equals("/") ? "static/index.html" : path.substring(1);
             String mime = name.endsWith(".js") ? "application/javascript" :
                     name.endsWith(".css") ? "text/css" : name.endsWith(".svg") ? "image/svg+xml" : "text/html";
             try {
                 return new WebResourceResponse(mime, "utf-8", 200, "OK",
                         Collections.singletonMap("Content-Security-Policy",
-                            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                            + "img-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'"),
+                            devicePage
+                            ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                                + "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+                            : "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                + "img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"),
                         getAssets().open(name));
             } catch (IOException ignored) { }
         }
@@ -139,7 +194,7 @@ public final class MainActivity extends Activity {
         return Python.getInstance();
     }
 
-    private void handle(String raw, JavaScriptReplyProxy reply) {
+    private void handle(WebView sender, String raw, JavaScriptReplyProxy reply) {
         if (raw == null) return;
         try {
             JSONObject msg = new JSONObject(raw);
@@ -149,8 +204,25 @@ public final class MainActivity extends Activity {
                 return;
             }
             int id = msg.getInt("id");
+            if (endpoint.equals("environment")) {
+                android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+                JSONObject info = new JSONObject()
+                        .put("apiLevel", Build.VERSION.SDK_INT)
+                        .put("webView", provider == null ? "unknown" : provider.versionName)
+                        .put("scriptEngine", ScriptSandbox.provider())
+                        .put("sandbox", androidx.javascriptengine.JavaScriptSandbox.isSupported());
+                try {
+                    info.put("app", getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
+                } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                    info.put("app", "unknown");
+                }
+                reply.postMessage(new JSONObject().put("id", id).put("result", info).toString());
+                return;
+            }
             String payload = msg.getString("payload");
-            if (payload.getBytes(StandardCharsets.UTF_8).length > 1024 * 1024) {
+            int maxMiB = endpoint.equals("ng-local") ? 12 : endpoint.equals("legado") ? 8 : 1;
+            int maxBytes = maxMiB * 1024 * 1024;
+            if (payload.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
                 reply.postMessage("{\"id\":" + id + ",\"error\":\"HTTP 413\"}");
                 return;
             }
@@ -166,7 +238,7 @@ public final class MainActivity extends Activity {
                 }
                 String json = response;
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && !isFinishing()) reply.postMessage(json);
+                    if (sender == web && !isDestroyed() && !isFinishing()) reply.postMessage(json);
                 });
             });
         } catch (JSONException ex) {
@@ -174,7 +246,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void save(JSONObject msg, boolean helper) throws JSONException {
+    void save(JSONObject msg, boolean helper) throws JSONException {
         if (exportText != null) return;
         String name = helper ? "阅读客户端复检.html" : msg.getString("name");
         if (!helper && !name.toLowerCase(Locale.ROOT).endsWith(".json")) return;
@@ -198,6 +270,10 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         boolean ok = result == RESULT_OK && data != null;
+        if (request == NativeCheck.IMPORT && nativeCheck != null) {
+            if (ok && data.getData() != null) nativeCheck.read(data.getData());
+            return;
+        }
         if (request == PICK && picker != null) {
             ArrayList<Uri> uris = new ArrayList<>();
             if (ok) {
@@ -243,6 +319,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (nativeCheck != null) { moveTaskToBack(true); return; }
         if (web == null) { super.onBackPressed(); return; }
         web.evaluateJavascript("(() => { const d=document.querySelector('dialog[open]');"
                 + "if(d){d.close();return true} if(scrollY>20){scrollTo(0,0);return true} return false })()",
@@ -251,6 +328,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (picker != null) picker.onReceiveValue(null);
+        if (nativeCheck != null) nativeCheck.stop();
+        if (web != null) pageReady();
         workers.shutdownNow();
         if (web != null) {
             ((FrameLayout) web.getParent()).removeView(web);

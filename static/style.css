@@ -801,6 +801,7 @@ select:disabled {
 #list > .row {
   flex: none;
 }
+.timeout,
 .pending,
 .unsupported {
   background: #f3f2ec;
@@ -1033,6 +1034,13 @@ select:disabled {
 .deviceFile {
   text-underline-offset: 4px;
 }
+#directCheck {
+  background: var(--accent, #0b7567);
+  color: white;
+  padding: 7px 12px;
+  border-radius: 8px;
+}
+#directCheck:disabled { opacity: .55; }
 .engineActions {
   display: flex;
   gap: 14px;
@@ -1040,3 +1048,28 @@ select:disabled {
   flex-wrap: wrap;
   margin-top: 5px;
 }
+
+#deviceFrame {
+  display: block;
+  width: 100%;
+  height: min(68vh, 680px);
+  border: 0;
+  border-radius: 10px;
+}
+
+#diagnosticPanel:not([hidden]) {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #cce1db;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#diagnosticPanel span {
+  flex: 1 1 180px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+#diagnostic, #retryIssues { min-height: 36px; }
+.engineActions button[hidden] { display: none; }

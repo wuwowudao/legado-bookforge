@@ -8,3 +8,4 @@ jsonpath-ng>=1.7,<2
 pyjson5>=1.6,<3
 quickjs-ng>=0.15,<0.19
 opencc-python-reimplemented>=0.1.7,<0.2
+cryptography>=46.0.6,<50

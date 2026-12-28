@@ -36,8 +36,12 @@ on:
       selection:
         description: 条目范围，例如 1-100，留空处理全部
         type: string
+      retry_timeout:
+        description: 首轮联网超时后以并发 2 自动复测一次
+        type: boolean
+        default: true
       timeout:
-        description: 单源检验超时秒数
+        description: 每次检验的单源超时秒数
         type: number
         default: 180
         required: true

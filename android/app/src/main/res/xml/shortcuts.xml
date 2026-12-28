@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="native_check"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/native_check">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="io.github.wuwowudao.bookforge.MainActivity"
+            android:targetPackage="io.github.wuwowudao.bookforge">
+            <extra android:name="nativeCheck" android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>

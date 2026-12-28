@@ -21,6 +21,16 @@ def headers(response):
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
     )
+    # Only the local helper can connect directly to the user's chosen phone.
+    # No token or device requests go through the Flask server.
+    if (
+        request.path == "/static/legado-device.html"
+        and request.host.split(":")[0] in ("127.0.0.1", "localhost")
+    ):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "connect-src http: https:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+        )
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 

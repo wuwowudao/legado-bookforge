@@ -20,7 +20,8 @@ LABELS = {
     "passed": "通过",
     "fixed": "已修复",
     "failed": "未通过",
-    "unsupported": "不支持",
+    "unsupported": "待复核",
+    "timeout": "超时待复测",
 }
 NEXT = {
     MAKE: "drafts.json",
@@ -232,37 +233,69 @@ def run(inputs, run_id, root=ROOT):
                 "exception": type(exc).__name__,
             }, entry if isinstance(entry, dict) else None
 
-    outputs = {}
-    report = []
-    counts = Counter()
+    retry = str(inputs.get("retry_timeout", "true")).lower()
+    if retry not in ("true", "false"):
+        raise InputError("超时复测选项无效。")
+    results = []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for i, (result, source) in enumerate(pool.map(work, chosen), start):
-            status = result["status"]
-            counts[status] += 1
-            row = {"序号": i, "状态": LABELS[status], "详情": result}
-            if source:
-                row.update(
-                    {
-                        "书源名": source.get("bookSourceName"),
-                        "网址": source.get("bookSourceUrl"),
-                    }
-                )
-                kind = {
-                    "made": "drafts",
-                    "fixed": "passed",
-                    "passed": "passed",
-                    "failed": "failed",
-                    "pending": "pending",
-                    "unsupported": "device",
-                }[status]
-                outputs.setdefault(kind, []).append(source)
-                if kind != "device" and any(
-                    b["status"] == "unsupported" for b in result.get("branches", [])
-                ):
-                    outputs.setdefault("device", []).append(source)
-            report.append(row)
-            if len(report) % 25 == 0:
-                print(f"进度 {len(report)} / {len(chosen)}", flush=True)
+        for entry in pool.map(work, chosen):
+            results.append(entry)
+            if len(results) % 25 == 0:
+                print(f"进度 {len(results)} / {len(chosen)}", flush=True)
+
+    # Finish all first attempts before retrying. Reuse the original input, never
+    # a partially repaired rule, and leave the per-attempt request limits intact.
+    indices = [
+        i
+        for i, (res, _) in enumerate(results)
+        if task in (CHECK, REPAIR)
+        and retry == "true"
+        and res["status"] == "failed"
+        and res.get("timeout") is True
+    ]
+    recovered = 0
+    if indices:
+        print(f"低并发复测 {len(indices)} 个超时书源", flush=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for i, (res, source) in zip(
+                indices, pool.map(work, (chosen[i] for i in indices))
+            ):
+                first = results[i][0]
+                info = {
+                    k: first[k] for k in ("error", "durationMs", "mode") if k in first
+                }
+                results[i] = ({**res, "firstTimeout": info}, source)
+                recovered += res["status"] in ("passed", "fixed")
+
+    outputs, report, counts = {}, [], Counter()
+    for i, (result, source) in enumerate(results, start):
+        status = result["status"]
+        if status == "failed" and result.get("timeout") is True:
+            status = "timeout"
+        counts[status] += 1
+        row = {"序号": i, "状态": LABELS[status], "详情": result}
+        if source:
+            row.update(
+                {
+                    "书源名": source.get("bookSourceName"),
+                    "网址": source.get("bookSourceUrl"),
+                }
+            )
+            kind = {
+                "made": "drafts",
+                "fixed": "passed",
+                "passed": "passed",
+                "failed": "failed",
+                "pending": "pending",
+                "unsupported": "device",
+                "timeout": "timeout",
+            }[status]
+            outputs.setdefault(kind, []).append(source)
+            if kind != "device" and any(
+                b["status"] == "unsupported" for b in result.get("branches", [])
+            ):
+                outputs.setdefault("device", []).append(source)
+        report.append(row)
     dest = root / "exports"
     dest.mkdir(exist_ok=False)
     follow = NEXT[task]
@@ -278,6 +311,8 @@ def run(inputs, run_id, root=ROOT):
         "start": start,
         "count": len(report),
         "stats": stats,
+        "retried": len(indices),
+        "recovered": recovered,
         "next_file": follow if (dest / follow).exists() else None,
     }
     write_json(dest / "summary.json", summary)
@@ -302,6 +337,12 @@ def markdown(summary):
             "下载本次运行的 **bookforge-result** 获取逐条报告与分类结果。只有 `passed.json` 包含检验通过或复检成功的书源。",
         ]
     )
+    if summary.get("retried"):
+        lines.append(
+            f"首轮超时后复测 {summary['retried']} 条，其中 {summary['recovered']} 条通过。"
+        )
+    if LABELS["timeout"] in summary["stats"]:
+        lines.append("超时项单列在 `timeout.json`，请换网络复测或用阅读客户端核对。")
     if summary["task"] == PREFLIGHT:
         lines.append("本次仅检查规则，未访问书源站点，也未运行书源脚本。")
     if summary["next_file"]:

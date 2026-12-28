@@ -30,3 +30,10 @@ header nav .active:after {
   .resultButtons { flex-wrap: wrap; justify-content: flex-end; }
   #resultTitle { white-space: nowrap; }
 }
+#body .ngFields { display: flex; gap: 10px; }
+#body .ngFields[hidden] { display: none; }
+.ngFields label { min-width: 0; flex: 1; font-size: 13px; color: #446257; }
+.ngFields input { width: 100%; margin-top: 6px; padding: 8px; font-size: 16px; min-height: 42px; }
+#ngList { font-size: 13px; padding-left: 34px; max-height: 24vh; overflow: auto; }
+#ngList li { margin-bottom: 7px; }
+#ngReset { width: 100%; margin-top: 10px; }

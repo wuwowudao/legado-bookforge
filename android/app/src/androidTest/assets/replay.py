@@ -1,16 +1,18 @@
 """Exercise the actual packaged Python wheels on Android with offline HTML."""
+import base64
 import json
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
-from lxml import html
+from expressions import evaluate, parse, raw_text, substitute, transformation, value
 from opencc import OpenCC
 
+from fetch import literal_page, literal_book_data
 from mobile_engine import dispatch
+from native_check import direct as native_direct
 from requests_legacy import loose_object
+from rule_codec import transform
 from rule_context import Session, calculate, current
-from java import jclass
-supported = jclass("androidx.javascriptengine.JavaScriptSandbox")
 
 home = "https://books.example.org/"
 pages = {
@@ -25,25 +27,72 @@ def read_page(url):
 def run(action, **data):
     return json.loads(dispatch(action, json.dumps(data)))
 
+codec = ["0123456789abcdef", "AES/CBC/PKCS7Padding", "0123456789abcdef"]
+encoded = transform(json.dumps(["encode", "春天", *codec]))
+assert transform(json.dumps(["decode", encoded, *codec])) == "春天"
+encoded_html = base64.b64encode("<h1>春天</h1>".encode()).decode()
+wrapper = ('<script>html_b="' + encoded_html + '";var decodedHtml=decodeURIComponent(escape(atob(html_b)));'
+           'document.writeln(decodedHtml);</script>')
+assert literal_page(BeautifulSoup(wrapper, "html.parser")) == "<h1>春天</h1>"
+payload = base64.b64encode(b'%7B%22chapter_list%22%3A%5B%5D%7D').decode()
+assert literal_book_data('dstr="' + payload + '";window["book_data"]=JSON.parse(decodeURIComponent(window.atob(dstr)));') == {"chapter_list":[]}
 assert loose_object("{name: '春',}")["name"] == "春"
-assert html.fromstring(pages[home]).xpath("//a/text()") == ["春天"]
+assert evaluate(pages[home], parse("//a/text()")) == ["春天"]
+chapters = evaluate(pages[home + "novel/1"], parse('//div[@class="chapters"]/a'))
+assert len(chapters) == 2
+assert value(chapters[0], parse("./@href", True)) == "a"
+assert value(chapters[0], parse("./text()", True)) == "第一章"
+assert evaluate(chapters[0], parse("./following-sibling::a/@href")) == ["b"]
+assert 'href="a"' in raw_text(chapters[0])
+assert value(chapters[1], parse("a@href", True)) == "b"
+catalog = '<a href="home">首页</a><ul><li><a href="a">甲</a> 余文</li><li><a href="b">乙</a></li></ul>'
+rows = evaluate(catalog, parse("//li"))
+assert [value(row, parse("//a/@href", True)) for row in rows] == ["a", "b"]
+anchor = evaluate(rows[0], parse("./a"))[0]
+assert value(anchor, parse("href", True)) == "a"
+assert value(anchor, parse("//a/@href", True)) == "a"
+assert "余文" not in raw_text(anchor)
+assert "余文" in raw_text(rows[0])
+assert value({"slug": "sample-9"}, parse('@js:"https://books.example.org/book/{{$.slug}}"', True)) == "https://books.example.org/book/sample-9"
 assert OpenCC("t2s").convert("書") == "书"
+assert substitute("甲" * 190000 + "<p style=footer>\n乙<a href='x'>", transformation("<p style.*|.*<a href.*")) == "甲" * 190000 + "\n"
+assert substitute("第" * 190000 + "\n第一章\n保留<页尾", transformation(r"第(.*?)章.*|\<.*")) == "第" * 190000 + "\n\n保留"
 with patch("engine.Reader", return_value=read_page), patch("verification.Reader", return_value=read_page):
     made = run("make", url=home)
     assert made["status"] == "made", made
     source = made["source"]
     assert source["bookSourceGroup"]
+    no_search = {**source, "searchUrl": ""}
+    result = json.loads(native_direct(json.dumps(no_search), ""))
+    assert result["status"] == "passed" and len(result["steps"]) == 4, result
+    assert "book" not in result and "key" not in result
+    assert result["passedModes"] == ""
+    with patch("mobile_engine.dispatch", return_value=json.dumps({
+        "status": "failed", "branches": [
+            {"mode": "搜索", "status": "passed"},
+            {"mode": "发现", "status": "failed"}]})):
+        result = json.loads(native_direct(json.dumps(source), ""))
+        assert result["status"] == "failed" and result["passedModes"] == "搜索"
+    with patch("mobile_engine.dispatch", return_value=json.dumps({
+        "status": "unsupported", "branches": [
+            {"mode": "搜索", "status": "unsupported"},
+            {"mode": "发现", "status": "passed", "linkOnly": True}]})):
+        assert not json.loads(native_direct(json.dumps(source), ""))["passedModes"]
     opts = {"search": False}
     assert run("check", source=source, options=opts)["status"] == "passed"
+    direct = run("check", source=source, options={**opts, "independent": True})
+    assert direct.get("direct") and direct["status"] == "passed" and direct["completedSteps"] == 4, direct
     source["ruleContent"]["content"] = "@css:#missing@text"
     assert run("check", source=source, options=opts)["status"] == "failed"
     repaired = run("check", source=source, options=opts, repair=True)
     assert repaired["status"] == "fixed", repaired
     assert repaired["patch"]["ruleContent"]["content"] == "@css:#content@text"
 
-if supported.isSupported():
-    token = current.set(Session(home, "", False))
-    try:
-        assert calculate("result.trim()", "  春  ") == "春"
-    finally:
-        current.reset(token)
+token = current.set(Session(home, "", False))
+try:
+    assert calculate("result.trim()", "  春  ") == "春"
+    page = '<script>window.__NUXT__=(function(a){return {data:[{title:a}]}}("示例"));</script>'
+    assert calculate("eval(result.match(/__NUXT__[^<]*/)[0]);__NUXT__.data[0].title", page) == "示例"
+    assert calculate("function d(s){return s.trim()}; var match=[result];eval(match[0])", 'd(" 春 ")') == "春"
+finally:
+    current.reset(token)

@@ -109,7 +109,7 @@
               >校验关键词<input id="checkKey" placeholder="我的" maxlength="80"
             /></label>
             <label
-              >单源超时（秒）<input
+              >单次超时（秒）<input
                 type="number"
                 id="checkTimeout"
                 required
@@ -119,18 +119,31 @@
             /></label>
           </div>
           <div class="engineNote">
-            支持搜索 POST、JSONPath、XPath 与隔离脚本计算。请只检验可信书源。
+            工坊直检会对当前筛选的全部书源重新联网，按勾选项目逐步验证并更新结果，无需打开阅读。请只检验可信书源。
             <div class="engineActions">
+              <button id="directCheck" title="重新联网，包含预检未完成和已有客户端结果的书源">工坊直检</button>
+              <button id="retryIssues" hidden title="仅直检当前筛选中未通过、超时和未完成的书源">仅复测异常</button>
               <button id="preflight" title="只分析规则，不请求网站或运行脚本">
                 仅预检规则
               </button>
               <button id="native">阅读客户端复检</button>
+            </div>
+            <div id="diagnosticPanel" hidden>
+              <button id="diagnostic" class="outline">导出排查报告</button>
+              <span>仅含筛选范围内的直检结果、书源指纹和版本信息，不含网址、规则、书名或正文。</span>
             </div>
           </div>
           <p class="hint" id="checkHint">优先使用书源自带的校验关键词。</p>
           <div id="discoveryNotice" hidden>
             <span id="noticeText"></span>
             <button id="onlyDiscovery">仅检验发现</button>
+          </div>
+          <div class="switchrow">
+            <div>
+              <label for="retryTimeout">超时后复测一次</label>
+              <p>首轮结束后最多同时复测 2 条，每次单独计时</p>
+            </div>
+            <input type="checkbox" id="retryTimeout" role="switch" checked />
           </div>
           <div class="switchrow">
             <div>

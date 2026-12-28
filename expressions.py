@@ -1,8 +1,10 @@
 """Bounded Legado extraction primitives shared by the checker and repair replay."""
 
+from copy import copy
 import itertools
 import json
 import re
+import sys
 from functools import lru_cache
 
 import regex
@@ -10,7 +12,6 @@ import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
 from jsonpath_ng.exceptions import JSONPathError
 from jsonpath_ng.ext import parse as compile_jsonpath
-from lxml import etree, html
 from opencc import OpenCC
 
 from engine import label
@@ -24,7 +25,42 @@ from rule_context import (
     current,
     expand,
     feature,
+    rule_html,
 )
+
+
+if hasattr(sys, "getandroidapilevel") or sys.platform == "android":
+    from mobile_xpath import (
+        XPathElement,
+        XPathError,
+        compile_xpath,
+        xpath_html,
+        xpath_text,
+        xpath_values,
+    )
+else:
+    from lxml import etree, html
+
+    XPathElement = etree._Element
+    XPathError = etree.LxmlError
+
+    def compile_xpath(expr):
+        return etree.XPath(expr, smart_strings=False, regexp=False)
+
+    def xpath_html(node):
+        return etree.tostring(node, encoding="unicode", method="html", with_tail=False)
+
+    def xpath_text(node):
+        return node.text_content()
+
+    def xpath_values(query, root, limit):
+        if not isinstance(root, XPathElement):
+            root = html.fromstring(
+                root.encode("utf-8"),
+                parser=html.HTMLParser(no_network=True, encoding="utf-8"),
+            )
+        result = query(root)
+        return result[:limit] if isinstance(result, list) else [result]
 
 
 @lru_cache(1)
@@ -76,12 +112,134 @@ def compile_regex(pat):
         raise Unsupported("无法解析正则表达式") from None
 
 
+def _strip_literal_lines(text, pattern):
+    """Linear deletion for literal or escaped field matches confined to a line."""
+    if not pattern.endswith(".*") or ".*" not in pattern[:-2]:
+        return None
+    parts = pattern.split("|")
+    if len(parts) > 8 or text.count("\n") > 20000:
+        return None
+    values = []
+    tail = None
+    pair = None
+    for part in parts:
+        marker = re.fullmatch(
+            r"\.\*(\{\{(?:book\.(?:name|author)|chapter\.title|title)\}\})\.\*", part
+        )
+        if marker and current.get():
+            name = expand(marker[1])
+            if "\n" in name or len(name) > 512:
+                return None
+            if name:
+                values.append(name)
+        elif re.fullmatch(r"\.\*[一-鿿a-zA-Z0-9 <>/_=-]{1,50}\.\*", part):
+            values.append(part[2:-2])
+        elif tail is None and re.fullmatch(
+            r"(?:[一-鿿a-zA-Z0-9 <>/_=-]{1,50}|\\<)\.\*", part
+        ):
+            tail = part[:-2].replace(r"\<", "<")
+        elif pair is None and (
+            bounds := re.fullmatch(
+                r"([一-鿿a-zA-Z0-9]{1,20})\(\.\*\??\)([一-鿿a-zA-Z0-9]{1,20})\.\*", part
+            )
+        ):
+            pair = bounds.groups()
+        else:
+            return None
+    # A missing field expands to a never-matching expression, not an empty string.
+    lines = text.split("\n")
+    count = 0
+    for i, line in enumerate(lines):
+        if any(name in line for name in values):
+            lines[i] = ""
+        else:
+            start = line.find(tail) if tail else -1
+            if pair:
+                # For deletion only, both greedy and lazy captures consume
+                # through end-of-line. No later prefix can rescue a missing suffix.
+                left, right = pair
+                pos = line.find(left)
+                if (
+                    pos >= 0
+                    and (start < 0 or pos < start)
+                    and line.find(right, pos + len(left)) >= 0
+                ):
+                    start = pos
+            if start < 0:
+                continue
+            lines[i] = line[:start]
+        count += 1
+        if count == 10000:
+            break
+    return "\n".join(lines)
+
+
+def _prune_line_suffix(pattern, text):
+    """Skip impossible trailing .*literal.* branches without scanning each suffix."""
+    if "(?" in pattern or r"\|" in pattern or "|.*" not in pattern:
+        return pattern
+    # Only remove complete top-level alternatives at the end. No closing
+    # group, character class, quantifier or backreference can follow them.
+    for _ in range(8):
+        head, sep, branch = pattern.rpartition("|")
+        if (
+            not head
+            or not sep
+            or not re.fullmatch(r"\.\*[一-鿿A-Za-z0-9 ]{2,80}\.\*", branch)
+        ):
+            break
+        if branch[2:-2] in text:
+            break
+        pattern = head
+    return pattern
+
+
 def substitute(text, rule):
     if not rule:
         return text
     pattern, repl, only_first = rule
+    if not repl and not only_first:
+        stripped = _strip_literal_lines(text, pattern)
+        if stripped is not None:
+            return stripped
     if "{{" in pattern:
         pattern = expand(pattern, encode=lambda v: regex.escape(v) if v else "(?!)")
+    if "{{" in repl:
+        repl = expand(repl)
+    if len(text) > 1000:
+        pattern = _prune_line_suffix(pattern, text)
+    # A leading all-character scan up to a literal either matches from the
+    # current position or cannot match anywhere later. Anchor just that
+    # alternative so a missing marker doesn't rescan every suffix.
+    prefix = r"(\s|\S)*?"
+    if pattern.startswith(prefix):
+        marker = re.match(r"(\w+)\|", pattern[len(prefix) :])
+        if marker:
+            if marker[1] not in text and "(?" not in pattern:
+                rest = pattern[len(prefix) + len(marker[0]) :]
+                if not only_first and not repl and rest.count("|") < 8:
+                    # A long chapter usually contains none of the navigation
+                    # labels. Only skip when every branch requires a literal.
+                    terms = [
+                        re.fullmatch(r"([\w/-]+)(?:\.\*(?:\\s)?)?", part)
+                        for part in rest.split("|")
+                    ]
+                    if all(term and term[1] not in text for term in terms):
+                        return text
+                # This alternative cannot match. Keep its capturing group so
+                # subsequent alternatives and replacements retain their indices.
+                pattern = r"(?!)()" + pattern[len(prefix) + len(marker[1]) :]
+            else:
+                pattern = r"\G" + pattern
+    # A quoted next-page URL cannot span lines. Filter on its required
+    # suffix before doing a potentially quadratic search over embedded data.
+    if only_first and len(text) > 4096 and text.count("\n") <= 20000:
+        quoted = re.fullmatch(
+            r"""(['"])\.\+\\?/\(\.\+_\\d\+\\?\.([A-Za-z]{1,8})\)\1(;?)""", pattern
+        )
+        if quoted:
+            suffix = quoted[2] + quoted[1] + quoted[3]
+            text = "\n".join(line for line in text.split("\n") if suffix in line)
     matcher = compile_regex(pattern)
     if not repl and only_first:
         try:
@@ -105,6 +263,9 @@ def substitute(text, rule):
         if only_first:
             m = matcher.search(text, timeout=0.045)
             return replace(m) if m else ""
+        if not repl:
+            # Avoid a Python callback and repeated GIL handoffs for each deletion.
+            return matcher.sub("", text, timeout=0.045, count=10000, concurrent=False)
         return matcher.sub(replace, text, timeout=0.045, count=10000)
     except (TimeoutError, IndexError, RecursionError):
         raise Unsupported("正则执行超时或分组无效") from None
@@ -112,6 +273,8 @@ def substitute(text, rule):
 
 @lru_cache(384)
 def json_path(expr):
+    expr = expr.replace("$.[?", "$[?")
+    expr = re.sub(r"\[\*\](?=[A-Za-z_])", "[*].", expr)
     plain = (
         len(expr) <= 300
         and expr.count("..") <= 1
@@ -150,8 +313,8 @@ def xpath(expr):
     ):
         raise Unsupported("超出支持范围的 XPath")
     try:
-        return etree.XPath(expr, smart_strings=False, regexp=False)
-    except (ValueError, etree.XPathError):
+        return compile_xpath(expr)
+    except (ValueError, XPathError, RecursionError):
         raise Unsupported("无法解析 XPath") from None
 
 
@@ -166,9 +329,9 @@ def json_data(root):
 
 def raw_text(root):
     if isinstance(root, Tag):
-        return root.__dict__.get("_source_text") or str(root)
-    if isinstance(root, etree._Element):
-        return etree.tostring(root, encoding="unicode", method="html")
+        return root.__dict__.get("_source_text") or root.decode(formatter=rule_html)
+    if isinstance(root, XPathElement):
+        return xpath_html(root)
     return as_text(root)
 
 
@@ -181,7 +344,8 @@ def document(value):
         except (ValueError, RecursionError):
             pass
     if "<" in value:
-        doc = BeautifulSoup(value, "html.parser")
+        html_text = re.sub(r"^\s*<\?xml[^>]*\?>", "", value, flags=re.IGNORECASE)
+        doc = BeautifulSoup(html_text, "html.parser")
         doc.__dict__["_source_text"] = value
         return doc
     return value
@@ -209,7 +373,7 @@ def parse_css(path, field):
                 index = idx[0].lstrip(".")
                 piece = piece[: idx.start()]
             if piece.startswith("class."):
-                piece = "." + piece[6:].replace(" ", ".")
+                piece = "." + ".".join(piece[6:].split())
             elif piece.startswith("tag."):
                 piece = piece[4:]
             elif piece.startswith("id."):
@@ -219,6 +383,12 @@ def parse_css(path, field):
                 piece = "*"
             elif piece == "children":
                 piece = ":scope > *"
+        # Jsoup accepts numeric class names and unquoted attribute values.
+        piece = re.sub(
+            r"(^|[\s>,+~]|\w)\.(\d[\w-]*)\b(?![^\[]*\])",
+            lambda m: m[1] + "." + soupsieve.escape(m[2]),
+            piece,
+        )
         predicate = None
         m = re.search(r"\[([\w-]+)~=(.+)\]$", piece)
         if m and not m[2].startswith(("'", '"')):
@@ -231,7 +401,9 @@ def parse_css(path, field):
             lambda m: ",".join("[" + m[1] + '*="' + x + '"]' for x in m[2].split("|")),
             piece,
         )
-        piece = re.sub(r"\[([\w-]+[\^$*]?=)([\w:./-]+)\]", r'[\1"\2"]', piece)
+        piece = re.sub(
+            r"\[([\w-]+[\^$*]?=)([\w:;./|-]+(?: +[\w:;./|-]+)*)\]", r'[\1"\2"]', piece
+        )
         piece = re.sub(
             r":eq\((\d+)\)", lambda m: ":nth-of-type(" + str(int(m[1]) + 1) + ")", piece
         )
@@ -303,16 +475,32 @@ def indexed(nodes, idx):
         raise Unsupported("无效的选择器索引") from None
 
 
+def with_table_bodies(root):
+    # html.parser leaves out the implicit tbody that Jsoup inserts around rows.
+    root = copy(root)
+    tables = [root] if root.name == "table" else []
+    for table in tables + root.find_all("table"):
+        rows = table.find_all("tr", recursive=False)
+        if rows:
+            body = Tag(name="tbody")
+            rows[0].insert_before(body)
+            for row in rows:
+                body.append(row)
+    return root
+
+
 def css_eval(root, node, limit):
     _, chain, attr, path = node
     if isinstance(root, (dict, list)):
         if re.fullmatch(r"[\w.\[\]-]+", path):
             return evaluate(root, ("json", json_path("$." + path)), limit)
         return []
-    if isinstance(root, etree._Element):
-        root = document(raw_text(root))
+    if isinstance(root, XPathElement):
+        root = script_row(raw_text(root))
     if not isinstance(root, Tag):
         return [root] if attr in ("text", "html", "all") and not chain else []
+    if "tbody" in path:
+        root = with_table_bodies(root)
     nodes = [root]
     for i, (query, index, text, predicate) in enumerate(chain):
         out = []
@@ -321,6 +509,9 @@ def css_eval(root, node, limit):
             matches = query.select(
                 el, limit=3000 if text or index or predicate else cap
             )
+            # Jsoup also considers the current element, e.g. a@href on an <a> row.
+            if not isinstance(el, BeautifulSoup) and query.match(el):
+                matches.insert(0, el)
             if predicate:
                 attr_name, pattern = predicate
                 try:
@@ -352,14 +543,20 @@ def css_eval(root, node, limit):
         return nodes
 
     def one(el):
-        if attr in ("text", "html", "all"):
-            t = label(el)
-            if not t and attr in ("html", "all") and el.find("img", src=True):
-                return str(el.find("img", src=True))
-            return t
+        if attr == "text":
+            return label(el)
+        if attr in ("html", "all"):
+            if attr == "html" and el.find(["script", "style"]):
+                el = copy(el)
+                for child in el.find_all(["script", "style"]):
+                    child.decompose()
+            return el.decode(formatter=rule_html)
         if attr in ("ownText", "textNodes"):
-            return "".join(
-                str(t).strip() for t in el.children if isinstance(t, NavigableString)
+            sep = "\n" if attr == "textNodes" else " "
+            return sep.join(
+                str(t).strip()
+                for t in el.children
+                if isinstance(t, NavigableString) and str(t).strip()
             )
         x = el.get(attr, "")
         return " ".join(x) if isinstance(x, list) else str(x).strip()
@@ -423,6 +620,10 @@ def parse(raw, field=False, depth=0):
             script, sep, tail = script.partition("</js>")
             if not sep:
                 raise Unsupported("JS 规则缺少闭合标签")
+        elif field and re.search(r"\n\s*##", script):
+            # A replacement on its own line follows the JS result.
+            code, rewrite = re.split(r"\n\s*##", script, maxsplit=1)
+            return ("replace", sub(raw[:end] + code), transformation(rewrite))
         if re.fullmatch(r"\s*java\.t2s\(result\)\s*;?\s*", script):
             feature("繁简转换")
             return (
@@ -431,8 +632,37 @@ def parse(raw, field=False, depth=0):
                 sub(tail) if tail.strip() else None,
                 field,
             )
+        # Recognize only the numeric permutation idiom. Never evaluate page code.
+        if (
+            not field
+            and start
+            and not tail.strip()
+            and re.sub(r"\s+", "", script)
+            == (
+                r"try{a=src.match(/varoriginalOrder=\[.*\];/)[0]eval(String(a))"
+                "list=[]for(iinresult){list[originalOrder[i]]=result[i]}list}catch(err){result}"
+            )
+        ):
+            feature("目录排序")
+            return ("order", sub(raw[:start]))
+        # A complete quoted URL with one JSON path is data. Do not inject
+        # string-valued fields into JavaScript, even if they look like code.
+        if field and not start and not tail.strip():
+            literal = re.fullmatch(
+                r"""(["'])(https?://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_-]+)*/)"""
+                r"""\{\{(\$\.[A-Za-z_][\w.]{0,95})\}\}(\.[A-Za-z0-9]{1,8})?\1\s*;?""",
+                script.strip(),
+            )
+            if literal:
+                feature("模板")
+                return (
+                    "url_segment",
+                    literal[2],
+                    sub(literal[3], True),
+                    literal[4] or "",
+                )
         check_script(script)
-        if not field and not raw[:start] and script.strip() == "result":
+        if not field and not start and not depth and script.strip() == "result":
             raise Unsupported("脚本未提取列表")
         return (
             "js",
@@ -441,7 +671,17 @@ def parse(raw, field=False, depth=0):
             sub(tail) if tail.strip() else None,
             field,
         )
-    path, _, rewrite = raw.partition("##")
+    # An inner extractor such as {{@@a@href##pattern}} owns its replacement.
+    pos = raw.find("##")
+    if pos != -1:
+        for match in TOKEN.finditer(raw):
+            if pos < match.start():
+                break
+            if pos < match.end():
+                pos = raw.find("##", match.end())
+    path, rewrite = (raw, "") if pos == -1 else (raw[:pos], raw[pos + 2 :])
+    if rewrite.startswith("##"):
+        rewrite = rewrite[2:]
     if rewrite:
         if not field:
             raise Unsupported("未支持列表替换")
@@ -482,10 +722,10 @@ def parse(raw, field=False, depth=0):
         )
     ):
         feature("XPath")
-        return (
-            "xpath",
-            xpath(path[7:] if path.lower().startswith("@xpath:") else path),
-        )
+        if field and path.endswith("@html") and not path.endswith("/@html"):
+            return ("xpath_html", sub(path[:-5], False))
+        expr = path[7:] if path.lower().startswith("@xpath:") else path
+        return ("xpath", xpath(expr), expr)
     if (
         path.lower().startswith("@json:")
         or path.startswith(("$[", "$."))
@@ -494,7 +734,7 @@ def parse(raw, field=False, depth=0):
         or (
             field
             and re.fullmatch(
-                r"(?:result|data|chapter|book|items?|info|content)\.[\w.]+", path
+                r"(?:result|data|body|chapter|book|items?|info|content)\.[\w.]+", path
             )
         )
     ):
@@ -517,13 +757,81 @@ def parse(raw, field=False, depth=0):
 def plain(v):
     if isinstance(v, Tag):
         return label(v)
-    if isinstance(v, etree._Element):
-        return v.text_content()
+    if isinstance(v, XPathElement):
+        return xpath_text(v)
     return as_text(v)
 
 
-def evaluate(root, node, limit=3000):
+def script_row(item):
+    doc = document(item)
+    if (
+        isinstance(doc, BeautifulSoup)
+        and len(doc.contents) == 1
+        and isinstance(doc.contents[0], Tag)
+    ):
+        return doc.contents[0]
+    return doc
+
+
+def script_query(root, payload):
+    """Read a selector against the current row or a temporary java.setContent page."""
+    if not isinstance(payload, str) or len(payload) > 2_100_000:
+        raise Unsupported("脚本查询过长")
+    method, query, html_text = json.loads(payload)
+    if (
+        not isinstance(query, str)
+        or not 0 < len(query) <= 240
+        or re.search(r"<js|@js|@put:|\{\{(?!book\.name\}\})", query, re.IGNORECASE)
+    ):
+        raise Unsupported("脚本查询只支持普通选择器")
+    if isinstance(html_text, str):
+        root = script_row(html_text)
+    if root is None:
+        raise Unsupported("脚本查询缺少页面")
+    if method == "getString":
+        return value(root, parse(query, True))
+    if method == "getStringList":
+        strings = []
+        size = 0
+        for item in select(root, parse(query, True)):
+            text = plain(item).strip()
+            size += len(text)
+            if size > 2_000_000:
+                raise Unsupported("脚本提取的字符串过长")
+            strings.append(text)
+        return strings
+    if method in ("getElement", "getElements", "elementsWithLinks"):
+        from rule_context import element_data
+
+        nodes = select(root, parse(query), limit=40 if method == "getElement" else 3000)
+        nodes = [
+            script_row(raw_text(x)) if isinstance(x, XPathElement) else x for x in nodes
+        ]
+        if not all(isinstance(node, Tag) for node in nodes):
+            raise Unsupported("脚本元素查询仅支持 HTML 节点")
+        return element_data(
+            nodes, index_classes=True, index_links=method == "elementsWithLinks"
+        )
+    raise Unsupported("未知的脚本查询")
+
+
+def evaluate(root, node, limit=3000, *, list_input=False):
     typ = node[0]
+    if typ == "order":
+        rows = evaluate(root, node[1])
+        match = re.search(r"\bvar\s+originalOrder\s*=\s*([^;]*);", raw_text(root))
+        if not match:
+            return rows[:limit]
+        data = match[1].strip()
+        if len(data) > 30000 or not re.fullmatch(r"\[[0-9,\s]*\]", data):
+            raise Unsupported("目录顺序需要数字数组")
+        try:
+            indexes = json.loads(data)
+        except ValueError:
+            raise Unsupported("目录顺序格式有误") from None
+        if sorted(indexes) != list(range(len(rows))):
+            raise Unsupported("目录顺序与章节列表不匹配")
+        return [row for _, row in sorted(zip(indexes, rows))][:limit]
     if typ == "source":
         return [raw_text(root)]
     if typ == "capture":
@@ -566,29 +874,45 @@ def evaluate(root, node, limit=3000):
             return out[:limit]
         except (TypeError, KeyError, IndexError, ValueError, AttributeError):
             raise Unsupported("JSONPath 与响应类型不匹配") from None
+    if typ == "xpath_html":
+        return [raw_text(x) for x in evaluate(root, node[1], limit)]
     if typ == "xpath":
         try:
-            tree = (
-                root
-                if isinstance(root, etree._Element)
-                else html.fromstring(
-                    raw_text(root), parser=html.HTMLParser(no_network=True)
-                )
-            )
-            result = node[1](tree)
-            return result[:limit] if isinstance(result, list) else [result]
-        except (ValueError, TypeError, etree.LxmlError):
+            source = root if isinstance(root, XPathElement) else raw_text(root)
+            query = node[1]
+            # Legado evaluates // within each selected JXNode. On a document
+            # it still starts at the document root. Keep explicit axes intact.
+            if isinstance(root, XPathElement) and node[2].startswith("//"):
+                expr = node[2]
+                if re.fullmatch(r"//[\w-]+(?:/(?:@[\w-]+|text\(\)))?", expr):
+                    query = xpath("descendant-or-self::" + expr[2:])
+                else:
+                    query = xpath("." + expr)
+            return xpath_values(query, source, limit)
+        except (ValueError, TypeError, XPathError, RecursionError):
             raise Unsupported("XPath 求值失败") from None
     if typ == "literal":
         return [node[1]]
+    if typ == "url_segment":
+        segment = value(root, node[2])
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", segment):
+            raise Unsupported("链接中的字段为空或不是单个路径段")
+        return [node[1] + segment + node[3]]
     if typ == "put":
         ctx = current.get()
         for name, child in node[1].items():
             ctx.variables[name] = value(root, child)
-        return evaluate(root, node[2], limit) if node[2] else [root]
+        return (
+            evaluate(root, node[2], limit, list_input=list_input) if node[2] else [root]
+        )
     if typ == "template":
         return [expand(node[1], lookup=lambda e: value(root, parse(e, True)))]
     if typ == "replace":
+        if list_input:
+            return [
+                substitute(item, node[2])
+                for item in _strings(root, node[1], limit, list_input=True)
+            ]
         return [substitute(value(root, node[1], limit > 1), node[2])]
     if typ == "t2s":
         text = value(root, node[1], True) if node[1] else raw_text(root)
@@ -599,34 +923,40 @@ def evaluate(root, node, limit=3000):
             return evaluate(document(converted), node[2], limit)
         return [converted] if node[3] else [document(converted)]
     if typ == "js":
-        if node[1]:
-            inp = (
-                value(root, node[1], True)
-                if node[4]
-                else [
-                    raw_text(r) if isinstance(r, (Tag, etree._Element)) else r
-                    for r in evaluate(root, node[1])
-                ]
-            )
+        rows = None
+        if node[1] and node[4] and list_input:
+            # Legado calls getStringList for pagination. Even a single href
+            # must be an array here, or result[0] becomes its first character.
+            inp = _strings(root, node[1], 3000, list_input=True)
+        elif node[1] and node[4]:
+            inp = value(root, node[1], True)
+        elif node[1]:
+            rows = evaluate(root, node[1])
+            inp = [
+                raw_text(r) if isinstance(r, (Tag, XPathElement)) else r for r in rows
+            ]
         else:
-            inp = raw_text(root)
-        if "java.getString" in node[2]:
-            queries = re.findall(
-                r"""java\.getString\(\s*(['"])([^'"]{1,240})\1\s*\)""", node[2]
-            )
-            if (
-                len(queries) > 12
-                or len(queries) != node[2].count("java.getString")
-                or any(re.search(r"<js|@js|\{\{", q, re.IGNORECASE) for _, q in queries)
-            ):
-                raise Unsupported("需客户端求值动态 java.getString")
-            current.get().env["extracted"] = {
-                q: value(root, parse(q, True)) for _, q in queries
-            }
-        ans = calculate(node[2], inp)
+            inp = root if isinstance(root, list) and not node[4] else raw_text(root)
+        script = node[2]
+        if "{{" in script:
+
+            def field_id(m):
+                token = value(root, parse(m[1], True))
+                # A field is data. Do not splice arbitrary identifiers or
+                # expressions from a page into executable JS.
+                if not re.fullmatch(r"-?[0-9]{1,30}|true|false", token):
+                    raise Unsupported("脚本字段 " + m[1] + " 缺失或不是数字、布尔值")
+                return token
+
+            script = re.sub(r"\{\{(\$\.[\w.]+)\}\}", field_id, script)
+        ans = calculate(script, inp, root=root, rows=rows)
         if node[3]:
-            return evaluate(document(ans), node[3], limit)
+            if isinstance(ans, list) and node[3][0] == "js" and not node[4]:
+                return evaluate(ans, node[3], limit)
+            return evaluate(document(ans), node[3], limit, list_input=list_input)
         if isinstance(ans, list):
+            if not node[4]:
+                return [script_row(item) for item in ans[:limit]]
             return ans[:limit]
         if not node[4] and isinstance(ans, str):
             parsed = document(ans)
@@ -638,7 +968,7 @@ def evaluate(root, node, limit=3000):
         return [ans]
     arrays = []
     for child in node[1]:
-        found = evaluate(root, child, limit)
+        found = evaluate(root, child, limit, list_input=list_input)
         if typ == "||":
             if any(not isinstance(v, str) or v.strip() for v in found):
                 return found
@@ -655,8 +985,8 @@ def select(root, parsed, limit=3000):
     return evaluate(root, parsed, limit)
 
 
-def value(root, parsed, multiple=False):
-    rows = evaluate(root, parsed, 3000 if multiple else 1)
+def _strings(root, parsed, limit, *, list_input=False):
+    rows = evaluate(root, parsed, limit, list_input=list_input)
     result = []
     size = 0
     for v in rows:
@@ -666,4 +996,10 @@ def value(root, parsed, multiple=False):
             raise Unsupported("提取结果过长")
         if t:
             result.append(t)
-    return "\n".join(result)
+    return result
+
+
+def value(root, parsed, multiple=False, *, list_input=False):
+    return "\n".join(
+        _strings(root, parsed, 3000 if multiple else 1, list_input=list_input)
+    )
