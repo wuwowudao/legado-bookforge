@@ -67,6 +67,7 @@ const states = {
   fixed: "已修复",
   failed: "未通过",
   timeout: "超时待复测",
+  network: "网络待复测",
   partial: "部分入口通过",
   resampled: "换书后通过",
   unsupported: "未完成",
@@ -162,6 +163,8 @@ $("help").onclick = () =>
 const checks = Object.fromEntries(
   Array.from($("options").querySelectorAll("input"), (el) => [el.name, el]),
 );
+if (window.bookforgeRequest)
+  $("dnsNote").textContent = "直检使用手机当前网络，解析异常时自动重查。开启此项后，仍无结果才将域名发给阿里公共 DNS。";
 // Explicit local preference. Imported sources and past tasks must not enable it.
 try {
   $("publicDns").checked = localStorage.getItem("bookforge.publicDns") === "yes";
@@ -713,7 +716,16 @@ function scopedRows() {
           .includes(term)),
   );
 }
+function networkOnly(r) {
+  if (r.status !== "unsupported" || r.preflight || r.deviceAt) return false;
+  if (r.networkOnly) return true;
+  // Recognize old saved tasks. Never replace mixed script and address errors.
+  const errors = (r.branches || []).filter(b => b.error);
+  return errors.length > 0 && errors.every(b =>
+    /域名只返回内网或无效地址|域名解析失败|未取得公网地址|禁止访问本机、内网和保留地址/.test(b.error));
+}
 function rowState(r) {
+  if (networkOnly(r)) return "network";
   return r.input && r.status === "failed" && r.timeout ? "timeout" : r.status;
 }
 function passedModes(r) {
@@ -800,6 +812,9 @@ function summary(r) {
     return "待联网 · " + good.join("、") + (r.error ? "　" + r.error : "");
   }
   const good = passedModes(r);
+  if (networkOnly(r))
+    return (good.length ? good.join("、") + "通过 · " : "") +
+      (r.networkOnly ? r.error : "上次未取得公网地址，点「仅复测异常」重新检查");
   if (good.length) return good.join("、") + "通过 · " + r.error;
   if (r.direct && r.status === "unsupported")
     return "直检未完成 · 已完成 " + r.completedSteps + " 步 · " + r.error;
@@ -837,7 +852,7 @@ function render() {
     stats.push("timeout");
   const match = (s) => scope.filter((r) => matchesFilter(r, s));
   if (check) {
-    for (const s of ["partial", "resampled"])
+    for (const s of ["network", "partial", "resampled"])
       if (filter === s || scope.some((r) => matchesFilter(r, s))) stats.push(s);
   }
   $("filters").innerHTML = stats
@@ -937,7 +952,7 @@ function stepsHTML(r) {
     (r.steps || [])
       .map(
         (s) =>
-          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.status === "unsupported" ? "未完成" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
+          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.tag === "域名解析" ? "网络待复测" : s.status === "unsupported" ? "未完成" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
       )
       .join("") || (r.error ? `<p>${safe(r.error)}</p>` : "")
   );
@@ -986,6 +1001,7 @@ $("list").onclick = (e) => {
      ${passedModes(r).length ? "<p>" + safe(passedModes(r).join("、")) + "通过，其他入口未全部通过。这条书源不会导出到通过项。</p>" : ""}
      ${r.status === "fixed" ? "<p>新规则已按所有选定入口复检。</p>" : ""}
      ${r.status !== "fixed" && r.patch && Object.keys(r.patch).length === 0 && r.steps?.some((s) => s.old) ? "<p>尝试修复后仍未通过，已保留原规则。</p>" : ""}
+     ${r.dnsRecovery?.length ? "<p>" + safe(r.dnsRecovery.join(" · ")) + "</p>" : ""}
      ${stepsHTML(r)}
      <details id="editJson"><summary>查看或编辑书源 JSON</summary>
       <textarea id="edited" class="code" spellcheck="false" aria-label="编辑书源">${safe(JSON.stringify(r.input, null, 2))}</textarea>
@@ -1594,8 +1610,10 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
   }
   if (direct && !progress.stopped) {
     const count = (state) => items.filter((r) => r.status === state).length;
+    const network = items.filter(networkOnly).length;
     toast("工坊直检共 " + items.length + " 条，通过 " + count("passed") +
-      " 条，未通过 " + count("failed") + " 条，未完成 " + count("unsupported") + " 条");
+      " 条，未通过 " + count("failed") + " 条，未完成 " + (count("unsupported") - network) + " 条" +
+      (network ? "，网络待复测 " + network + " 条" : ""));
   }
   if (preview && !progress.stopped) {
     toast(
@@ -1668,11 +1686,12 @@ $("report").onclick = () => {
     书源名: r.input.bookSourceName,
     网址: r.url,
     来源: r.origin,
-    状态: r.direct && r.status === "unsupported" ? "直检未完成" : states[rowState(r)],
+    状态: networkOnly(r) ? states.network : r.direct && r.status === "unsupported" ? "直检未完成" : states[rowState(r)],
     首轮超时记录: r.firstTimeout,
     复测后通过: r.firstTimeout ? ["passed", "fixed"].includes(r.status) : undefined,
     仅规则预检: r.preflight,
     允许公网DNS复查: r.options?.publicDns,
+    域名复查结果: r.dnsRecovery,
     检验方式: r.direct ? "工坊直检" : r.deviceAt ? "客户端回执" : r.preflight ? "预检" : "常规检验",
     直检时间: r.direct ? r.directAt : undefined,
     已完成步骤: r.completedSteps,

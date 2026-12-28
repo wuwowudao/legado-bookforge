@@ -194,7 +194,46 @@ def _dns_answers(name, data):
     return ()
 
 
-def _public_addresses(host, *, pinned=False, dns_deadline=None):
+class AddressBook(dict):
+    """Only share positive and negative DNS results within one source check."""
+
+    def __init__(self):
+        super().__init__()
+        self.failures = {}
+        self.recovery = []
+
+
+def _phone_addresses(host, end):
+    """Ask Android itself to refresh the name on the current app network."""
+    budget = min(4000, int((end - time.monotonic()) * 1000))
+    if budget <= 0:
+        return ()
+    try:
+        from java import jclass
+
+        network = jclass("io.github.wuwowudao.bookforge.PhoneNetwork")
+        values = network.lookup(host, budget)
+    except Exception:
+        # No device-specific exception, URL or provider message goes into a report.
+        return ()
+    return tuple(str(value) for value in values)
+
+
+def _checked_ips(values):
+    checked = []
+    for value in values:
+        if "%" in value:
+            continue
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if _is_public(address):
+            checked.append(str(address))
+    return tuple(dict.fromkeys(checked))
+
+
+def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=None, recovery=None):
     try:
         ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
     except OSError:
@@ -205,10 +244,25 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None):
     # A WebView or forward proxy might resolve the name again.
     if public and (pinned or all(_is_public(ip) for ip in addresses)):
         return public
-    if pinned and dns_deadline is not None and _dns_name(host):
-        alternate = _query_public_dns(host, dns_deadline)
-        if alternate:
-            return alternate
+    if pinned and _dns_name(host):
+        phone = phone_deadline is not None
+        if phone:
+            fresh = _checked_ips(_phone_addresses(host, phone_deadline))
+            if fresh:
+                if recovery is not None:
+                    recovery.append("手机网络重新解析成功")
+                return fresh
+        if dns_deadline is not None:
+            alternate = _checked_ips(_query_public_dns(host, dns_deadline))
+            if alternate:
+                if recovery is not None:
+                    recovery.append("公网 DNS 复查成功")
+                return alternate
+        if phone or dns_deadline is not None:
+            method = "手机网络" if phone else "系统网络"
+            if dns_deadline is not None:
+                method += "和公网 DNS"
+            raise PublicAddressUnavailable(method + "复查后仍无可用公网地址，可换网后复测")
     if not addresses:
         raise PublicAddressUnavailable("域名解析失败，未取得可连接的公网地址")
     for pool, label in PROXY_POOLS:
@@ -218,7 +272,7 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None):
         raise Problem("此地址指向本机或内网，只能检验公开网站")
     if public:
         raise PublicAddressUnavailable("当前连接方式无法固定到已核对的公网地址")
-    raise PublicAddressUnavailable("域名只返回内网或无效地址，未能连接书源网站")
+    raise PublicAddressUnavailable("当前解析只含内网或保留地址，可换网后复测")
 
 
 def resolve(host):
@@ -276,9 +330,15 @@ def download(request, end, addresses, *, public_dns=False):
     p = urlsplit(url)
     proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
     if p.hostname not in addresses:
+        book = addresses if isinstance(addresses, AddressBook) else None
+        if book is not None and p.hostname in book.failures:
+            raise PublicAddressUnavailable(book.failures[p.hostname])
+        android = hasattr(sys, "getandroidapilevel") or sys.platform == "android"
         try:
             addresses[p.hostname] = _public_addresses(
                 p.hostname, pinned=not proxy, dns_deadline=end if public_dns else None,
+                phone_deadline=end if android else None,
+                recovery=book.recovery if book is not None else None,
             )
         except Problem as exc:
             # Cloud proxy has its own DNS and private-network isolation.
@@ -288,6 +348,8 @@ def download(request, end, addresses, *, public_dns=False):
                 and str(exc).startswith("域名解析失败")
                 and re.search(r"\.[a-z]{2,}$", p.hostname)
             ):
+                if isinstance(exc, PublicAddressUnavailable) and book is not None and not proxy:
+                    book.failures[p.hostname] = str(exc)
                 raise
             addresses[p.hostname] = None
     if time.monotonic() >= end:
@@ -457,7 +519,7 @@ def literal_book_data(text):
 class Reader:
     def __init__(self, timeout=44):
         self.cache = {}
-        self.addresses = {}
+        self.addresses = AddressBook()
         self.end = time.monotonic() + timeout
         self.count = 0
         self.structured = False

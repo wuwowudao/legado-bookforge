@@ -33,6 +33,21 @@ public class MobileTest {
         }
     }
 
+    @Test public void phoneResolverUsesAndroidDefaultNetwork() throws Exception {
+        // The reserved example domain is the only live DNS check. No page is fetched.
+        try {
+            InetAddress.getAllByName("example.org");
+        } catch (java.net.UnknownHostException offline) {
+            org.junit.Assume.assumeNoException("No network on this emulator", offline);
+        }
+        Python py = MainActivity.runtime(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        String script = "import fetch, time, sys\n"
+                + "assert hasattr(sys,'getandroidapilevel') or sys.platform == 'android'\n"
+                + "answers = fetch._phone_addresses('example.org', time.monotonic()+4)\n"
+                + "assert fetch._checked_ips(answers), 'No public system DNS answer'";
+        py.getBuiltins().callAttr("exec", script, py.getBuiltins().callAttr("dict"));
+    }
+
     private String eval(ActivityScenario<MainActivity> scenario, String code) throws Exception {
         ArrayBlockingQueue<String> values = new ArrayBlockingQueue<>(1);
         scenario.onActivity(activity -> activity.web.evaluateJavascript(code, values::offer));
@@ -89,6 +104,8 @@ public class MobileTest {
             activity.onActivity(a -> {
                 assertNull(a.web);
                 assertNotNull(a.nativeCheck);
+                android.widget.CheckBox extra = a.nativeCheck.findViewWithTag("nativeDns");
+                assertFalse(extra.isChecked());
                 a.nativeCheck.loaded(entries);
                 assertFalse(a.nativeCheck.findViewWithTag("nativeExport").isEnabled());
                 assertTrue(a.nativeCheck.findViewWithTag("nativeRun").performClick());
@@ -257,7 +274,7 @@ public class MobileTest {
                 + "bookSourceUrl:'https://test'+i+'.example.org/'}})), '导入');"
                 + "rows.forEach(r=>r.status='unsupported'); rows[0].deviceAt=1; rows[0].status='passed';render();"
                 + "window.directCalls=[];window.bookforgeRequest=async (ep,v)=>{"
-                + "directCalls.push(ep==='check' && v.options.independent && !v.repair);"
+                + "directCalls.push(ep==='check' && v.options.independent && !v.options.publicDns && !v.repair);"
                 + "return {status:'failed',error:'test',steps:[],direct:true,completedSteps:0}};"
                 + "$('directCheck').click()");
             waitFor(activity, "!busy && directCalls.length===10");

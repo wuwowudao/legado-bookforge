@@ -127,6 +127,8 @@ def direct(raw, key, public_dns=False):
         {
             "status": response["status"],
             "passedModes": "、".join(passed),
+            "networkOnly": response.get("networkOnly", False),
+            "dnsRecovery": response.get("dnsRecovery", []),
             "steps": [
                 {k: s.get(k) for k in ("mode", "stage", "error", "note") if s.get(k)}
                 for s in response.get("steps", [])

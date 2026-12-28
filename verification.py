@@ -22,6 +22,7 @@ from expressions import (
     value,
 )
 from fetch import (
+    AddressBook,
     FetchTimeout,
     HTTPStatusProblem,
     PublicAddressUnavailable,
@@ -889,6 +890,8 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             error = error.replace("需客户端接口 ", "本步缺少接口 ").replace(
                 "需客户端脚本环境、登录或外部脚本", "规则引用外部脚本或受限系统接口"
             )
+        if isinstance(exc, PublicAddressUnavailable):
+            tag = "域名解析"
         ctx.update(status=status, error=error, tag=tag)
         ctx["steps"].append(
             {
@@ -1071,11 +1074,18 @@ def verify(
         result["completedSteps"] = sum("error" not in s for s in result["steps"])
         if type(getattr(read, "count", None)) is int:
             result["requestCount"] = read.count
+    network = getattr(read, "addresses", None)
+    if isinstance(network, AddressBook) and network.recovery:
+        result["dnsRecovery"] = list(dict.fromkeys(network.recovery))
     if queued:
         result.pop("respondTime")
     for k in ("book", "key"):
         result[k] = next((p[k] for p in parts if p.get(k)), "")
-    if errors:
+    if errors and all(p["tag"] == "域名解析" for p in errors):
+        # Both entry points often use the same host. Keep each step, show one cause.
+        result["networkOnly"] = True
+        result["error"] = " · ".join(dict.fromkeys(p["error"] for p in errors))
+    elif errors:
         result["error"] = " · ".join(
             p["tag"] if p["tag"] == p["error"] else p["tag"] + "（" + p["error"] + "）"
             for p in errors

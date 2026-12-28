@@ -126,6 +126,7 @@ def pinned_fixture(request, end, parsed, proxy, ip):
     return request.url, pages[request.url]
 
 with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch._phone_addresses", return_value=()), \
         patch("fetch.socket.getaddrinfo", return_value=[(2,1,6,"",("0.0.0.0",0))]), \
         patch("fetch._query_public_dns", side_effect=resolve_again) as public, \
         patch("fetch._download_at", side_effect=pinned_fixture):
@@ -135,3 +136,28 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
     recovered = json.loads(native_direct(json.dumps(no_search), "", True))
     assert recovered["status"] == "passed", recovered
     assert len(recovered["steps"]) == 4 and public.call_count == 1
+
+# A fresh system answer must recover both entries, without public DNS or client data.
+two = {**no_search, "searchUrl": "/find", "exploreUrl": "推荐::/list"}
+two["ruleExplore"] = two["ruleSearch"] = {"bookList": ".book-list a", "name":"text", "bookUrl":"href"}
+pages[home + "list"] = pages[home + "find"] = pages[home]
+with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
+        patch("fetch.socket.getaddrinfo", return_value=[(2,1,6,"",("0.0.0.0",0))]) as local, \
+        patch("fetch._phone_addresses", return_value=("10.0.0.2","93.184.216.34")) as phone, \
+        patch("fetch._query_public_dns", side_effect=AssertionError) as public, \
+        patch("fetch._download_at", side_effect=pinned_fixture) as send:
+    normal = run("check", source=two, options={"independent":True})
+    assert normal["status"] == "passed" and normal["completedSteps"] == 8, normal
+    assert normal["dnsRecovery"] == ["手机网络重新解析成功"]
+    native = json.loads(native_direct(json.dumps(two), ""))
+    assert native["status"] == "passed" and len(native["steps"]) == 8, native
+    assert native["dnsRecovery"] == normal["dnsRecovery"]
+    assert phone.call_count == local.call_count == 2
+    phone.return_value = ("127.0.0.1", "0.0.0.0")
+    send.reset_mock()
+    blocked = json.loads(native_direct(json.dumps(two), ""))
+    assert blocked["networkOnly"] and blocked["status"] == "unsupported", blocked
+    assert phone.call_count == 3 and len(blocked["steps"]) == 2
+    send.assert_not_called()
+    public.assert_not_called()

@@ -59,7 +59,7 @@ final class NativeCheck extends LinearLayout {
         final JSONObject source;
         final int index;
         String status = "pending", detail = "尚未检验";
-        boolean queued;
+        boolean queued, networkOnly;
         String passedModes = "";
         Row(int index, JSONObject source) { this.index = index; this.source = source; }
         boolean pending() { return queued || "pending".equals(status); }
@@ -67,6 +67,7 @@ final class NativeCheck extends LinearLayout {
         boolean issue() { return !queued && ("failed".equals(status) || "unsupported".equals(status)); }
         void finish(String status, String detail, String passedModes) {
             this.status = status;
+            networkOnly = false;
             this.detail = detail;
             this.passedModes = passedModes;
             queued = false;
@@ -77,6 +78,7 @@ final class NativeCheck extends LinearLayout {
         }
         String label() {
             String prefix = queued ? "上次" : "";
+            if (networkOnly) return prefix + "网络待复测";
             switch (status) {
                 case "passed": return prefix + "通过";
                 case "failed": return prefix + "未通过";
@@ -124,7 +126,7 @@ final class NativeCheck extends LinearLayout {
 
         publicDns = new CheckBox(activity);
         publicDns.setTag("nativeDns");
-        publicDns.setText("解析异常时用阿里公共 DNS 复查域名");
+        publicDns.setText("手机网络重查无结果时，再用阿里公共 DNS");
         publicDns.setTextColor(muted);
         publicDns.setTextSize(12);
         publicDns.setChecked(activity.getPreferences(0).getBoolean("publicDns", false));
@@ -149,7 +151,7 @@ final class NativeCheck extends LinearLayout {
         addView(summary);
         progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         addView(progress, new LayoutParams(-1,dp(6)));
-        hint = label("导入后点击开始，按原顺序逐条检验。", 13, muted);
+        hint = label("直检使用当前手机网络，解析异常时自动重查。", 13, muted);
         hint.setMaxLines(2);
         hint.setEllipsize(TextUtils.TruncateAt.END);
         hint.setPadding(0,dp(6),0,dp(6));
@@ -332,9 +334,10 @@ final class NativeCheck extends LinearLayout {
                     String status = result.getString("status");
                     String detail = describe(result);
                     String modes = result.optString("passedModes");
-                    post(() -> apply(r, status, detail, modes));
+                    boolean network = result.optBoolean("networkOnly");
+                    post(() -> apply(r, status, detail, modes, network));
                 } catch (JSONException | RuntimeException e) {
-                    post(() -> apply(r, "unsupported", "本机引擎未能完成此项，请检查规则或文件大小。", ""));
+                    post(() -> apply(r, "unsupported", "本机引擎未能完成此项，请检查规则或文件大小。", "", false));
                 }
             }
             post(() -> {
@@ -347,6 +350,10 @@ final class NativeCheck extends LinearLayout {
 
     private static String describe(JSONObject result) throws JSONException {
         StringBuilder text = new StringBuilder();
+        JSONArray recovery = result.optJSONArray("dnsRecovery");
+        if (recovery != null) {
+            for (int i=0; i<recovery.length(); i++) text.append(recovery.getString(i)).append("\n");
+        }
         JSONArray steps = result.getJSONArray("steps");
         for (int i=0; i<steps.length(); i++) {
             JSONObject s = steps.getJSONObject(i);
@@ -357,8 +364,9 @@ final class NativeCheck extends LinearLayout {
         return text.length() == 0 ? result.optString("error", "没有可用步骤") : text.toString().trim();
     }
 
-    private void apply(Row row, String status, String detail, String passedModes) {
+    private void apply(Row row, String status, String detail, String passedModes, boolean network) {
         row.finish(status, detail, passedModes);
+        row.networkOnly = network;
         refresh();
     }
 
@@ -383,15 +391,18 @@ final class NativeCheck extends LinearLayout {
     }
 
     private void refresh() {
+        int network = 0;
         done = passed = failed = incomplete = 0;
         for (Row row : rows) {
             if (row.pending()) continue;
+            if (row.networkOnly) network++;
             if ("passed".equals(row.status)) passed++;
             else if ("failed".equals(row.status)) failed++;
             else if ("unsupported".equals(row.status)) incomplete++;
         }
         done = passed + failed + incomplete;
-        summary.setText(done + " / " + rows.size() + "　通过 " + passed + "　未通过 " + failed + "　未完成 " + incomplete);
+        summary.setText(done + " / " + rows.size() + "　通过 " + passed + "　未通过 " + failed + "　未完成 " + (incomplete - network)
+                + (network == 0 ? "" : "　网络待复测 " + network));
         progress.setMax(Math.max(1,rows.size()));
         progress.setProgress(done);
         boolean idle = !reading && !busy;
