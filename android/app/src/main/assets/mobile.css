@@ -5,3 +5,11 @@ body { -webkit-tap-highlight-color: transparent; }
 #ngList { font-size: 13px; padding-left: 30px; max-height: 24vh; overflow: auto; }
 #ngList li { margin-bottom: 7px; }
 #ngReset { width: 100%; margin-top: 10px; }
+
+/* Avoid large off-screen blur surfaces when the embedded WebView scrolls. */
+header, article, nav, dialog::backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+nav { background: var(--surface); }
+.appIcon { filter: none; }
