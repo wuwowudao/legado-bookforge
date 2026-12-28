@@ -44,10 +44,13 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
+          # Match the Android 16 runner for the multi-MiB WebView bridge test.
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 6144
           profile: pixel_6
           disable-animations: true
           script: |
             adb shell getconf PAGE_SIZE
+            adb shell head -n 3 /proc/meminfo
             cd android && ./gradlew -PtestPreview :app:connectedPreviewAndroidTest
       - name: 核对测试包签名和包名
         shell: bash
