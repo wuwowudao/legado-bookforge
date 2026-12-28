@@ -76,6 +76,16 @@ cd android
 
 输出文件为 `app/build/outputs/apk/preview/app-preview.apk`，应用名为「书源工坊测试版」，包名为 `io.github.wuwowudao.bookforge.preview`。测试版关闭调试开关，用构建环境的测试密钥签名。测试数据和历史与正式版完全分开。不同 CI 运行的测试密钥可能不同，安装下一份测试包前请先导出测试数据。该包不能作为正式版更新发布。
 
+## 发布测试版
+
+[下载 v0.5.9-preview](https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.5.9-preview)。测试版与正式版可并存。若已安装其他签名的测试版，请先导出需要保留的数据，再卸载旧测试版。
+
+维护者可以把同一份通过检查的 APK 附加到 GitHub 预发布草稿，避免重新构建导致签名变化。
+
+1. 确认「安卓构建与检验」已成功，从 `android-preview` 产物中核对 `app-preview.apk` 的 SHA-256。记录运行 ID。
+2. 创建空的预发布草稿，标签格式为 `v主版本.次版本.修订号-preview`，目标填写 main 上完整的提交 SHA。构建提交必须是目标本身或其祖先，二者之间仅允许修改发布说明、安卓文档和预发布工作流。
+3. 从 main 运行「打包安卓预发布草稿」，填写标签、运行 ID 和 **APK 文件**的 SHA-256。工作流核对来源、版本、包名、签名和对齐后，上传 APK、源码 ZIP 和校验文件。核对附件后手动发布，保持预发布标记。
+
 ## 维护发布版本
 
 包名为 `io.github.wuwowudao.bookforge`。每次发布都要递增 `versionCode`，并用原签名密钥签署新版。签名证书 SHA-256 指纹如下。

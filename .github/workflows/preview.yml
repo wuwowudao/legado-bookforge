@@ -1,0 +1,82 @@
+name: 打包安卓预发布草稿
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已创建的预发布草稿标签，如 v0.5.9-preview
+        required: true
+        type: string
+      run_id:
+        description: 已通过两种安卓模拟器验证的 android.yml 运行 ID
+        required: true
+        type: string
+      sha256:
+        description: 已核对的 app-preview.apk 文件 SHA-256
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 核对草稿、构建来源和安装包，上传三个附件
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          APK_SHA: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$APK_SHA" =~ ^[a-f0-9]{64}$ ]]
+          draft_target() {
+            gh release view "$TAG" --json isDraft,isPrerelease,targetCommitish,assets \
+              --jq 'select(.isDraft and .isPrerelease and (.assets | length == 0)) | .targetCommitish'
+          }
+          target=$(draft_target)
+          [[ "$target" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$target" HEAD
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          built=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.conclusion == "success" and .head_repository.full_name == $repo
+              and .path == ".github/workflows/android.yml") | .head_sha' <<<"$run")
+          [[ "$built" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$built" "$target"
+          # A release note or this publish-only workflow need not invalidate a tested APK.
+          git diff --exit-code --quiet "$built" "$target" -- . \
+            ':(exclude)README.md' ':(exclude)docs/Android.md' ':(exclude)CHANGELOG.md' \
+            ':(exclude).github/workflows/preview.yml'
+          git ls-tree -r --name-only "$target" -- inputs previous exports > input-files.txt
+          if grep -qvx 'inputs/README.md' input-files.txt; then exit 1; fi
+
+          name="legado-bookforge-${TAG#v}"
+          gh run download "$RUN_ID" --name android-preview --dir "$RUNNER_TEMP/preview"
+          src="$RUNNER_TEMP/preview/app-preview.apk"
+          test -f "$src" && test ! -L "$src" || exit 1
+          cp "$src" "$name.apk"
+          echo "$APK_SHA  $name.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$name.apk"
+          "$tools/zipalign" -c -P 16 4 "$name.apk"
+          "$tools/aapt" dump badging "$name.apk" > badging.txt
+          grep -F "package: name='io.github.wuwowudao.bookforge.preview'" badging.txt \
+            | grep -F "versionName='${TAG#v}'"
+          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
+
+          git archive --format=zip --prefix="$name/" -o "$name.zip" "$target"
+          unzip -tq "$name.zip"
+          sha256sum "$name.apk" "$name.zip" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          test "$(draft_target)" = "$target"
+          gh release upload "$TAG" "$name.apk" "$name.zip" SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
