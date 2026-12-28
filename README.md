@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/wuwowudao/legado-bookforge/releases/latest"><b>下载正式版 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.5.9-preview"><b>原生直检测试版 v0.5.9</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.5.9"><b>v0.5.9 更新说明</b></a> ·
   <a href="docs/Android.md">安卓使用说明</a> ·
   <a href="#本地运行">本地运行</a> ·
   <a href="https://codespaces.new/wuwowudao/legado-bookforge?ref=main">Codespaces</a> ·
