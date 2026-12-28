@@ -422,6 +422,7 @@ dialog > .heading { margin-bottom: 12px; }
 #body p { color: var(--text); }
 #body .primary,details { margin-top: 16px; }
 #body .primary { min-height: 44px; font-size: 15px; }
+#body > .outline { margin-top: 12px; min-height: 44px; padding-inline: 17px; font-size: 14px; }
 .rule,.code,pre { font: 14px/1.65 ui-monospace,Menlo,monospace; }
 .code { min-height: 196px; resize: vertical; }
 .rule { margin-bottom: 8px; }
@@ -538,6 +539,7 @@ pre,.assignment { white-space: pre-wrap; background: var(--inset); padding: 14px
   .row .chips { font-size: 11px; }
   #toast { bottom: calc(94px + env(safe-area-inset-bottom,0px)); }
   dialog { padding: 19px; }
+  #body > .outline { width: 100%; }
   footer { font-size: 12px; padding: 21px 0 18px; }
   #options { justify-content: space-between; gap: 10px 6px; }
 }

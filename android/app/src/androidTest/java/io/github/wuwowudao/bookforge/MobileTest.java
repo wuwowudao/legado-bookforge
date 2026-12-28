@@ -378,6 +378,30 @@ public class MobileTest {
         }
     }
 
+    @Test public void appearanceAndEditorSurviveViewChanges() throws Exception {
+        try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(activity, "document.getElementById('work')?.getAttribute('aria-pressed')==='true'");
+            assertEquals("true", eval(activity, "(() => {"
+                    + "const root=document.documentElement, before=root.dataset.theme;"
+                    + "const pref=localStorage.getItem('bookforge.appearance');"
+                    + "try {"
+                    + "$('theme').click();"
+                    + "if(root.dataset.theme===before || root.dataset.theme!==localStorage.getItem('bookforge.appearance')) return false;"
+                    + "const input=$('urls'), height=input.clientHeight;"
+                    + "input.value=Array.from({length:200},(_,i)=>'https://example.org/'+i).join('\\n');"
+                    + "input.dispatchEvent(new Event('input'));input.scrollTop=input.scrollHeight;"
+                    + "input.dispatchEvent(new Event('scroll'));"
+                    + "if(input.scrollTop<=0 || Math.abs(input.scrollTop-$('lines').scrollTop)>1) return false;"
+                    + "$('verify').click();$('work').click();"
+                    + "return input.clientHeight===height && $('count').textContent==='200'"
+                    + " && root.dataset.theme!==before && $('verify').getAttribute('aria-pressed')==='false';"
+                    + "} finally {"
+                    + "if(pref===null) localStorage.removeItem('bookforge.appearance');"
+                    + "else localStorage.setItem('bookforge.appearance',pref);"
+                    + "}})()"));
+        }
+    }
+
     @Test public void importAndPreflight() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
