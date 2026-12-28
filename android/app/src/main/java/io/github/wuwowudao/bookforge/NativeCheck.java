@@ -162,6 +162,7 @@ final class NativeCheck extends LinearLayout {
         mark.setBackground(rounded(activity.getColor(R.color.brand), 15));
         empty.addView(mark, new LayoutParams(dp(48), dp(48)));
         TextView tip = label("等待添加书源", 15, muted);
+        tip.setGravity(Gravity.CENTER);
         tip.setPadding(0,dp(8),0,0);
         empty.addView(tip);
         addView(empty, new LayoutParams(-1,0,1));
