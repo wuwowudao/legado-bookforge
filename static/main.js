@@ -2,7 +2,17 @@ const $ = (id) => document.getElementById(id);
 const paths = {
   check: "M20 11v1a9 9 0 1 1-4-7.5M8 11l4 4L22 4",
   tag: "M3 3h9l9 9-9 9-9-9zM8 7a1 1 0 1 0 0 2a1 1 0 1 0 0-2",
-  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  make: "M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-7M16 5l3 3M10 11l8.6-8.6a2.12 2.12 0 0 1 3 3L13 14l-4 1z",
+  moon: "M20.8 14A9.3 9.3 0 0 1 10 3.2 9.1 9.1 0 1 0 20.8 14Z",
+  sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5",
+  search: "M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM16 16l5 5",
+  shield: "M12 2 4 5v5c0 5.5 2.6 9.3 8 12 5.4-2.7 8-6.5 8-12V5zM8.5 12l2.5 2.5 4.5-5",
+  trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+  example: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9ZM14 3v6h6M8 12h8M8 16h5",
+  info: "M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM12 11v5m0-9v.3",
+  spark: "M10 4c1.2 6.1 2.9 7.8 9 9-6.1 1.2-7.8 2.9-9 9-1.2-6.1-2.9-7.8-9-9 6.1-1.2 7.8-2.9 9-9ZM19 1v6m-3-3h6",
+  tune: "M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z",
+  report: "M4 21h16V8l-5-5H4ZM9 17v-3m6 3v-5",
   clock: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2",
   help: "M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M9.2 9a3 3 0 1 1 4 3Q12 12.5 12 14m0 3h.01",
   link: "M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2",
@@ -19,6 +29,29 @@ const icon = (i) =>
 document
   .querySelectorAll("[data-i]")
   .forEach((b) => b.insertAdjacentHTML("afterbegin", icon(b.dataset.i)));
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+let appearance;
+try {
+  appearance = localStorage.getItem("bookforge.appearance");
+} catch { /* Storage can be disabled in a WebView. */ }
+function applyAppearance() {
+  const dark = appearance ? appearance === "dark" : systemDark.matches;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const label = dark ? "切换至浅色模式" : "切换至深色模式";
+  $("theme").setAttribute("aria-label", label);
+  $("theme").title = label;
+  $("theme").innerHTML = icon(dark ? "sun" : "moon");
+}
+$("theme").onclick = () => {
+  appearance = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyAppearance();
+  try {
+    localStorage.setItem("bookforge.appearance", appearance);
+  } catch { /* The switch still works for this session. */ }
+};
+systemDark.addEventListener?.("change", applyAppearance);
+applyAppearance();
+
 const safe = (s) =>
   String(s ?? "")
     .replaceAll("&", "&amp;")
@@ -363,8 +396,10 @@ function switchView(next) {
     ["work", "make"],
     ["verify", "check"],
     ["history", "history"],
-  ])
+  ]) {
     $(id).classList.toggle("active", value === next);
+    $(id).setAttribute("aria-pressed", String(value === next));
+  }
   if (history) {
     showHistory();
     return;
@@ -392,6 +427,7 @@ function navigate(next) {
   if (busy || importing) return;
   history.replaceState(null, "", "#" + next);
   switchView(next);
+  window.scrollTo(0, 0);
 }
 $("work").onclick = () => navigate("make");
 $("verify").onclick = () => navigate("check");
@@ -465,7 +501,7 @@ async function showHistory() {
         ).length;
         return `<button class="row" data-record="${i}">${icon(check ? "check" : "book")}<div><b>${check ? "书源检验" : "制作书源"} · ${safe(new Date(r.id).toLocaleString("zh-CN"))}</b><p>${safe(r.rows[0].url)}</p></div><span>${check ? "通过" : "已制作"} ${n} / ${r.rows.length}</span>${icon("next")}</button>`;
       })
-      .join("") || '<div class="empty">暂无任务记录</div>';
+      .join("") || '<div class="empty"><img src="/static/book.svg" alt=""><strong>暂无任务记录</strong><p>完成制作或检验后，可在这里重新打开任务。</p></div>';
   $("reset").disabled = !records.length;
 }
 $("entries").onclick = (e) => {
@@ -798,7 +834,7 @@ function render() {
   $("filters").innerHTML = stats
     .map(
       (s) =>
-        `<button data-filter="${s}" class="${filter === s ? "active" : ""}">${states[s]}<span>${match(s).length}</span></button>`,
+        `<button data-filter="${s}" aria-pressed="${filter === s}" class="${filter === s ? "active" : ""}">${states[s]}<span>${match(s).length}</span></button>`,
     )
     .join("");
   const current = match(filter),
@@ -1013,7 +1049,7 @@ function lock() {
   ])
     $(id).disabled = busy || importing;
   syncChecks();
-  $("start").innerHTML = icon("play") + (busy ? "制作中…" : "开始制作");
+  $("start").innerHTML = icon("spark") + (busy ? "制作中…" : "开始制作");
   count();
 }
 // Do not forward unrelated scripts, login fields, headers or client metadata.
@@ -1440,7 +1476,7 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
   }
   render();
   if (innerWidth <= 760)
-    document.querySelector(".output").scrollIntoView({ behavior: "smooth" });
+    document.querySelector(".output").scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   // Batch structural errors locally on the server before issuing any site requests.
   if (!direct && checking() && (preview || items.length > 8)) {
     queue.length = 0;

@@ -1,0 +1,20 @@
+<resources>
+    <color name="canvas">#10141D</color>
+    <color name="panel">#202634</color>
+    <color name="ink">#F4F6FA</color>
+    <color name="muted">#A8B2C3</color>
+    <color name="link">#70B7FF</color>
+    <color name="tint">#273C57</color>
+    <color name="positive">#5EDA9D</color>
+    <color name="negative">#FF867F</color>
+    <color name="divider">#383F50</color>
+    <style name="Bookforge" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/link</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:navigationBarColor">@color/canvas</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

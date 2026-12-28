@@ -60,7 +60,7 @@ public final class MainActivity extends Activity {
         ScriptSandbox.init(this);
         WebEngine.init(this);
         FrameLayout container = new FrameLayout(this);
-        container.setBackgroundColor(0xffffffff);
+        container.setBackgroundColor(getColor(R.color.canvas));
         if (Build.VERSION.SDK_INT >= 35) {
             container.setOnApplyWindowInsetsListener((view, insets) -> {
                 android.graphics.Insets gap = insets.getInsets(WindowInsets.Type.systemBars()

@@ -9,10 +9,29 @@
       * {
         box-sizing: border-box;
       }
+      :root {
+        color-scheme: light dark;
+        --page: #f3f6fb;
+        --card: #fff;
+        --line: #dce1e9;
+        --ink: #17191f;
+        --sub: #606b7c;
+        --link: #006de0;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #10131c;
+          --card: #202634;
+          --line: #3b4250;
+          --ink: #f4f6fa;
+          --sub: #b7c0d2;
+          --link: #70b7ff;
+        }
+      }
       body {
         margin: 0;
-        background: #f5f7f4;
-        color: #1e3432;
+        background: var(--page);
+        color: var(--ink);
         font:
           15px/1.65 system-ui,
           sans-serif;
@@ -27,28 +46,28 @@
         margin: 4px 0;
       }
       header {
-        color: #117364;
+        color: var(--link);
         font-weight: 650;
       }
       section {
-        background: white;
-        border: 1px solid #dce5e1;
-        border-radius: 18px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 22px;
         padding: 22px;
         margin: 18px 0;
       }
       p {
         margin: 6px 0 14px;
-        color: #506961;
+        color: var(--sub);
       }
       input,
       button {
         font: inherit;
         padding: 9px 12px;
-        border: 1px solid #cad9d3;
-        border-radius: 8px;
+        border: 1px solid var(--line);
+        border-radius: 13px;
         color: inherit;
-        background: white;
+        background: var(--card);
       }
       input:not([type="checkbox"]) {
         display: block;
@@ -56,12 +75,13 @@
         margin: 4px 0 12px;
       }
       input[type="checkbox"] {
-        accent-color: #117364;
+        accent-color: var(--link);
       }
       label {
         font-weight: 550;
       }
       button {
+        border-radius: 99px;
         cursor: pointer;
       }
       button:disabled {
@@ -70,8 +90,8 @@
       }
       #start {
         color: white;
-        background: #117364;
-        border-color: #117364;
+        background: #0572ea;
+        border-color: #0572ea;
       }
       .actions {
         display: flex;
@@ -81,7 +101,7 @@
       }
       #msg {
         overflow-wrap: anywhere;
-        color: #126f60;
+        color: var(--link);
       }
       pre {
         white-space: pre-wrap;
@@ -92,7 +112,7 @@
       }
       small {
         display: block;
-        color: #667f76;
+        color: var(--sub);
       }
     </style>
   </head>
