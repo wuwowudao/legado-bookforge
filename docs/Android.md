@@ -2,7 +2,7 @@
 
 **[下载已签名的 APK](https://github.com/wuwowudao/legado-bookforge/releases/latest)** · [构建记录](https://github.com/wuwowudao/legado-bookforge/actions/workflows/android.yml) · [反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new?template=problem.yml)
 
-### 0.6.1 预览版如何接着检验
+### 如何接着检验已有任务
 
 1. 在「书源检验」中打开原任务，或导入原始书源 JSON。只有检验结果的报告缺少完整规则，不能直接代替原始书源。
 2. 如果之前大量网站提示内网或保留地址，可以开启「公网 DNS 复查」。默认关闭，开启后遇到无法解析的公开域名或仅有非公网地址时，直连模式会向阿里公共 DNS 发送域名查询。查询不携带页面路径、搜索词、Cookie 或书源规则。网页开关和原生直检的勾选项分别保存在本机。
@@ -11,9 +11,9 @@
 
 安装前先确认版本。正式版与测试版独立存储。不同构建的测试版签名可能不同，覆盖失败时请先从旧版导出书源和报告，避免卸载后丢失记录。
 
-### 更新到 v0.5.9
+### 更新到 v0.6.1
 
-- 正在使用 v0.3.0 正式版时，直接安装 `legado-bookforge-0.5.9.apk` 即可，无需先卸载。可长按「书源工坊」图标进入「原生直检」。
+- 正在使用 v0.5.9 或 v0.3.0 正式版时，直接安装 [legado-bookforge-0.6.1.apk](https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.1/legado-bookforge-0.6.1.apk) 即可，无需先卸载。可长按「书源工坊」图标进入「原生直检」。
 - 「书源工坊测试版」与正式版可同时安装，两者不共享应用数据。需要迁移的书源请在测试版导出 JSON，再在正式版导入。
 - 从 v0.2.0 或更早版本升级时，请先导出需要保留的内容。旧签名与当前签名不同，无法直接覆盖安装。
 

@@ -5,15 +5,15 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.5.9">正式版 v0.5.9</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.5.9/legado-bookforge-0.5.9.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.5.9/legado-bookforge-0.5.9.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.6.1">正式版 v0.6.1</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.1/legado-bookforge-0.6.1.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.1/legado-bookforge-0.6.1.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
-  <img src="docs/make.png" width="100%" alt="书源工坊 0.6.0 预览。电脑上左侧输入网址，右侧查看结果。手机上用底部导航切换任务。">
+  <img src="docs/make.png" width="100%" alt="书源工坊界面。电脑上左侧输入网址，右侧查看结果。手机上用底部导航切换任务。">
   <br>
-  <sub><a href="https://github.com/wuwowudao/legado-bookforge/pull/25">0.6.1 预览版</a> · 新增公网 DNS 复查、脚本引擎自动切换和继续直检。上方下载仍为正式版。</sub>
+  <sub><a href="CHANGELOG.md">新版变化</a> · 新增公网 DNS 复查和继续直检，安卓脚本服务中断时可自动切换引擎。</sub>
 </p>
 
 ## 安装与启动
@@ -30,7 +30,7 @@
 2. 点 **工坊直检**，工坊会按勾选的项目联网检查，无需打开阅读。直检会替换当前筛选范围内所有页的旧结果。
 3. 点 **导出书源**。打开阅读，进入 **书源管理 → 本地导入**，选择刚导出的 JSON。
 
-**0.6.1 预览版**可点 **仅复测异常** 重查出错项，再点 **继续直检** 跑完待检项。大量网站解析异常时，可按需开启 [公网 DNS 复查](docs/Android.md)。
+已有检验记录时，可点 **仅复测异常** 重查出错项，再点 **继续直检** 跑完待检项。大量网站解析异常时，可按需开启 [公网 DNS 复查](docs/Android.md)。
 
 ## 只有网址，想制作新书源
 
