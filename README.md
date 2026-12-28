@@ -1,33 +1,27 @@
-<p align="center">
-  <img src="docs/banner.svg" alt="书源工坊 · Legado Bookforge" width="100%">
-</p>
-
-<h1 align="center">书源工坊 · Legado Bookforge</h1>
-
-<p align="center">把公开书目页批量转换成 <b>阅读（Legado）3.0</b> 书源，按内容自动分类。已有书源可以直接导入检验；失效的 HTML 选择器会尝试修复，<b>复检通过后才写入结果</b>。</p>
+<h1 align="center">
+  <img src="docs/banner.svg" width="100%" alt="书源工坊 · Legado Bookforge — 为阅读制作、检验和整理书源。">
+</h1>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/wuwowudao/legado-bookforge/check.yml?branch=main&label=checks" alt="checks"></a>
-  <a href="https://github.com/wuwowudao/legado-bookforge/actions/workflows/android.yml"><img src="https://img.shields.io/github/actions/workflow/status/wuwowudao/legado-bookforge/android.yml?branch=main&label=android" alt="android build"></a>
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/latest"><img src="https://img.shields.io/github/v/release/wuwowudao/legado-bookforge?display_name=tag" alt="latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/wuwowudao/legado-bookforge" alt="license"></a>
-  <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="python 3.10+">
-  <img src="https://img.shields.io/badge/android-8.0%2B%2064--bit-3ddc84" alt="android 8.0+ 64-bit">
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/latest"><b>下载安卓正式版</b></a> &nbsp; · &nbsp;
+  <a href="docs/Android.md">安卓指南</a> &nbsp; · &nbsp;
+  <a href="#本地运行">本地运行</a> &nbsp; · &nbsp;
+  <a href="CHANGELOG.md">更新记录</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/latest"><b>下载正式版 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.5.9"><b>v0.5.9 更新说明</b></a> ·
-  <a href="docs/Android.md">安卓使用说明</a> ·
-  <a href="#本地运行">本地运行</a> ·
-  <a href="https://codespaces.new/wuwowudao/legado-bookforge?ref=main">Codespaces</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/actions/workflows/bookforge.yml">Actions 批处理</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/issues/new/choose">反馈问题</a>
+  把公开书目页批量转换为<b>阅读（Legado）3.0</b> 书源，或导入已有书源逐项检验。<br>
+  工坊会尝试修复失效的 HTML 选择器，复检通过后才写入结果。
 </p>
 
-![书源工坊制作界面。左侧可导入网站列表，右侧可按分组查看结果、送检和导出。](docs/make.png)
+<p align="center">
+  <img src="docs/make.png" width="100%" alt="桌面端并排显示网站列表与制作结果，手机端使用深色模式和底部导航。">
+  <br>
+  <sub>0.6.0 界面预览 · 当前正式版为 <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.5.9">v0.5.9</a></sub>
+</p>
 
-## 目录
+<details>
+<summary>浏览完整目录</summary>
 
 - [功能特点](#功能特点)
 - [如何开始](#如何开始)
@@ -44,7 +38,11 @@
 - [许可](#许可)
 - [致谢](#致谢)
 
+</details>
+
 ## 功能特点
+
+在桌面端，左边负责输入与设置，右边显示结果。手机上通过底部导航切换「制作书源」「书源检验」和「任务记录」。界面默认跟随系统外观，也可点右上角的月亮或太阳记住自己的选择。
 
 - **批量制作**：从公开书目页或搜索模板生成阅读 3.0 书源，读取详情、目录与首章样本，自动推断 CSS 规则。
 - **自动分类**：基于 2,394 条参考记录的分类索引，为书源推荐主类与标签。
@@ -190,7 +188,7 @@ legado-bookforge/
 
 ## 参与贡献
 
-欢迎提交 issue 和 Pull Request。开发、测试与提交约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。最小本地验证：
+欢迎[反馈问题](https://github.com/wuwowudao/legado-bookforge/issues/new/choose)和提交 Pull Request。开发、测试与提交约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。最小本地验证：
 
 ```sh
 python3 start.py --setup
@@ -219,5 +217,14 @@ node --check static/main.js
 本项目与上述项目均无隶属关系。检验通过只代表本次抽样成功，不能替代在阅读客户端中的实际使用。
 
 ## 项目维护
+
+<p align="center">
+  <a href="https://github.com/wuwowudao/legado-bookforge/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/wuwowudao/legado-bookforge/check.yml?branch=main&label=checks" alt="checks"></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/actions/workflows/android.yml"><img src="https://img.shields.io/github/actions/workflow/status/wuwowudao/legado-bookforge/android.yml?branch=main&label=android" alt="android build"></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/latest"><img src="https://img.shields.io/github/v/release/wuwowudao/legado-bookforge?display_name=tag" alt="latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/wuwowudao/legado-bookforge" alt="license"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="python 3.10+">
+  <img src="https://img.shields.io/badge/android-8.0%2B%2064--bit-3ddc84" alt="android 8.0+ 64-bit">
+</p>
 
 [版本记录](CHANGELOG.md) · [自动测试](https://github.com/wuwowudao/legado-bookforge/actions/workflows/check.yml) · [提交问题](https://github.com/wuwowudao/legado-bookforge/issues/new?template=problem.yml) · [功能建议](https://github.com/wuwowudao/legado-bookforge/issues/new?template=feature.yml)
