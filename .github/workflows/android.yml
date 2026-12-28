@@ -67,7 +67,7 @@ jobs:
           if grep -q '^application-debuggable' badging.txt; then exit 1; fi
           sha256sum app-preview.apk > SHA256SUMS.txt
       - name: 保存可与正式版并存的测试包
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-preview
           path: |
@@ -93,7 +93,7 @@ jobs:
       - name: 确认第二次安装使用同一文件
         run: cd android && sha256sum -c preview-before.sha256
       - name: 保存已测试版本的未签名 APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-unsigned
           path: android/app/build/outputs/apk/release/*-unsigned.apk
@@ -106,7 +106,7 @@ jobs:
           sudo dmesg | grep -Ei 'qemu|emulator|oom-kill|out of memory|segfault' | tail -30 || true
       - name: 保存本地复现用测试包
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-diagnostic-only
           path: |
@@ -116,7 +116,7 @@ jobs:
           retention-days: 1
       - name: 保存失败诊断
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: instrumented-test-report
           path: android/app/build/outputs/androidTest-results/
