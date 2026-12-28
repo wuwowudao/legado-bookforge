@@ -10,7 +10,7 @@
         box-sizing: border-box;
       }
       :root {
-        color-scheme: light dark;
+        color-scheme: light;
         --page: #f3f6fb;
         --card: #fff;
         --line: #dce1e9;
@@ -18,15 +18,14 @@
         --sub: #606b7c;
         --link: #006de0;
       }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --page: #10131c;
-          --card: #202634;
-          --line: #3b4250;
-          --ink: #f4f6fa;
-          --sub: #b7c0d2;
-          --link: #70b7ff;
-        }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --page: #10131c;
+        --card: #202634;
+        --line: #3b4250;
+        --ink: #f4f6fa;
+        --sub: #b7c0d2;
+        --link: #70b7ff;
       }
       body {
         margin: 0;
@@ -191,9 +190,17 @@
       // The packaged app and loopback UI supply the selected rows directly.
       // A downloaded copy still works entirely on its own.
       let embedded = null;
+      const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+      function applyAppearance() {
+        document.documentElement.dataset.theme =
+          embedded?.appearance || (systemDark.matches ? "dark" : "light");
+      }
+      systemDark.addEventListener?.("change", applyAppearance);
+      applyAppearance();
       window.attachDeviceCheck = (options) => {
         if (window === window.parent || embedded) return;
         embedded = options;
+        applyAppearance();
         el("file").closest("label").hidden = true;
         el("file").closest("label").style.display = "none";
         document.querySelector("header").hidden = true;

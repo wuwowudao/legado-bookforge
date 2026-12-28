@@ -1184,6 +1184,7 @@ $("native").onclick = () => {
         return;
       }
       frame.contentWindow.attachDeviceCheck({
+        appearance,
         sources: selected.map(r => r.input),
         key: $("checkKey").value.trim(),
         native: window.bookforgeRequest,
