@@ -1,31 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="书源工坊 · Legado Bookforge">
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="334" viewBox="0 0 1440 334" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">书源工坊 · Legado Bookforge</title>
+  <desc id="desc">为阅读制作、检验和整理书源。</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b3d2e"/>
-      <stop offset="0.55" stop-color="#0f5132"/>
-      <stop offset="1" stop-color="#166534"/>
+    <linearGradient id="glass" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#56c2ff"/><stop offset=".55" stop-color="#1487ff"/><stop offset="1" stop-color="#0562ef"/>
     </linearGradient>
-    <linearGradient id="page" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f8fafc"/>
-      <stop offset="1" stop-color="#dcfce7"/>
+    <linearGradient id="back">
+      <stop stop-color="#e3f3ff"/><stop offset=".5" stop-color="#f7fbff"/><stop offset="1" stop-color="#eeedff"/>
     </linearGradient>
+    <linearGradient id="blue" x1="0" y1=".24" x2="1" y2=".7">
+      <stop stop-color="#67baff"/><stop offset=".38" stop-color="#89d5ff"/><stop offset="1" stop-color="#d3ebff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="lilac" x1="1" y1=".28" x2="0" y2=".78">
+      <stop stop-color="#999dff"/><stop offset=".48" stop-color="#ceccff"/><stop offset="1" stop-color="#dfe4ff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="canvas"><rect width="1440" height="334" rx="38"/></clipPath>
+    <filter id="shadow" x="-50%" y="-50%" width="200%" height="210%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3.6" flood-color="#016cfe" flood-opacity=".22"/>
+    </filter>
   </defs>
-  <rect width="1200" height="300" rx="24" fill="url(#bg)"/>
-  <g opacity="0.16" fill="#ffffff">
-    <circle cx="1040" cy="50" r="150"/>
-    <circle cx="1140" cy="270" r="120"/>
+  <g clip-path="url(#canvas)">
+    <rect width="1440" height="334" fill="url(#back)"/>
+    <path d="M-55 -32 C265 -40 340 295 690 360 H-55Z" fill="url(#blue)" opacity=".48"/>
+    <path d="M-8 18 C211 41 223 280 621 340 H-8Z" fill="url(#blue)" stroke="white" stroke-width="2"/>
+    <path d="M-8 121 C117 133 186 342 506 365 H-8Z" fill="url(#blue)" stroke="#ffffff99" stroke-width="2"/>
+    <path d="M1480 -31 C1124 -40 1201 294 785 355 H1480Z" fill="url(#lilac)" opacity=".69"/>
+    <path d="M1452 5 C1197 44 1232 315 825 367 H1452Z" fill="url(#lilac)" stroke="white" stroke-width="2"/>
+    <path d="M1452 129 C1312 146 1288 335 955 371 H1452Z" fill="url(#lilac)" stroke="#ffffff99" stroke-width="2"/>
   </g>
-  <g transform="translate(90 72)">
-    <path d="M0 20 C30 0 60 0 80 18 V150 C58 132 30 132 0 150 Z" fill="url(#page)"/>
-    <path d="M160 20 C130 0 100 0 80 18 V150 C102 132 130 132 160 150 Z" fill="url(#page)" opacity="0.9"/>
-    <path d="M80 18 V150" stroke="#14532d" stroke-width="4" opacity="0.5"/>
-    <rect x="16" y="38" width="48" height="5" rx="2.5" fill="#16a34a" opacity="0.55"/>
-    <rect x="16" y="56" width="40" height="5" rx="2.5" fill="#16a34a" opacity="0.4"/>
-    <rect x="16" y="74" width="44" height="5" rx="2.5" fill="#16a34a" opacity="0.4"/>
-    <rect x="100" y="38" width="44" height="5" rx="2.5" fill="#16a34a" opacity="0.55"/>
-    <rect x="100" y="56" width="40" height="5" rx="2.5" fill="#16a34a" opacity="0.4"/>
+  <g transform="translate(678,38) scale(2.1)" filter="url(#shadow)">
+    <rect width="40" height="40" rx="11" fill="url(#glass)"/>
+    <path fill="white" d="M8 11Q14 10 19 14V30Q14 26 8 27ZM32 11Q26 10 21 14V30Q26 26 32 27Z"/>
+    <path stroke="#fff" stroke-opacity=".62" stroke-width="1.5" stroke-linecap="round" d="M11 8.4Q15 8.2 20 11.5Q25 8.2 29 8.4"/>
   </g>
-  <text x="310" y="140" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="58" font-weight="700" fill="#ffffff">书源工坊</text>
-  <text x="312" y="188" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="26" font-weight="500" letter-spacing="1.5" fill="#bbf7d0">LEGADO BOOKFORGE</text>
-  <text x="312" y="232" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" fill="#d1fae5">公开书目页 → 阅读 3.0 书源 · 自动分类 · 预检 · 检验 · 修复</text>
+  <g text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+    <text x="720" y="207" font-size="72" font-weight="700" fill="#17191f">书源工坊</text>
+    <text x="720" y="248" font-size="23" letter-spacing="1.5" font-weight="600" fill="#0069cf">Legado Bookforge</text>
+    <text x="720" y="294" font-size="28" fill="#50586a">为阅读制作、检验和整理书源。</text>
+  </g>
 </svg>
