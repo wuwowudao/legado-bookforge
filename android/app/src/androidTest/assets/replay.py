@@ -45,6 +45,15 @@ assert value(chapters[0], parse("./text()", True)) == "第一章"
 assert evaluate(chapters[0], parse("./following-sibling::a/@href")) == ["b"]
 assert 'href="a"' in raw_text(chapters[0])
 assert value(chapters[1], parse("a@href", True)) == "b"
+catalog = '<a href="home">首页</a><ul><li><a href="a">甲</a> 余文</li><li><a href="b">乙</a></li></ul>'
+rows = evaluate(catalog, parse("//li"))
+assert [value(row, parse("//a/@href", True)) for row in rows] == ["a", "b"]
+anchor = evaluate(rows[0], parse("./a"))[0]
+assert value(anchor, parse("href", True)) == "a"
+assert value(anchor, parse("//a/@href", True)) == "a"
+assert "余文" not in raw_text(anchor)
+assert "余文" in raw_text(rows[0])
+assert value({"slug": "sample-9"}, parse('@js:"https://books.example.org/book/{{$.slug}}"', True)) == "https://books.example.org/book/sample-9"
 assert OpenCC("t2s").convert("書") == "书"
 assert substitute("甲" * 190000 + "<p style=footer>\n乙<a href='x'>", transformation("<p style.*|.*<a href.*")) == "甲" * 190000 + "\n"
 assert substitute("第" * 190000 + "\n第一章\n保留<页尾", transformation(r"第(.*?)章.*|\<.*")) == "第" * 190000 + "\n\n保留"

@@ -1,5 +1,6 @@
 """XPath 1.0 on Android without page-size-specific native XML libraries."""
 
+from copy import copy
 from itertools import islice
 from xml.etree import ElementTree
 
@@ -28,7 +29,11 @@ def compile_xpath(expr):
 
 
 def xpath_html(node):
-    return ElementTree.tostring(node.value, encoding="unicode", method="html")
+    # A sibling's leading whitespace/text is outside this row. Keep the
+    # original tree intact for sibling axes used by other extraction rules.
+    element = copy(node.value)
+    element.tail = None
+    return ElementTree.tostring(element, encoding="unicode", method="html")
 
 
 def xpath_text(node):

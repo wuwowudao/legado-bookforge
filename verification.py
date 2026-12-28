@@ -57,6 +57,27 @@ class Missing(Problem):
     """Required source fields are missing."""
 
 
+class SearchLimit(Problem):
+    """The search endpoint returned an explicit temporary quota notice."""
+
+
+def search_limit_notice(doc):
+    # Some sites send HTTP 200 and a leading alert instead of a result
+    # page. Ignore arbitrary text, script definitions and later alerts.
+    if not isinstance(doc, BeautifulSoup):
+        return False
+    first = doc.find(True)
+    if not first or first.name != "script" or first.has_attr("src"):
+        return False
+    code = first.string or ""
+    return len(code) <= 512 and bool(
+        re.fullmatch(
+            r"""\s*(?:window\.)?alert\(\s*(['"])[^'"]*搜索次数已耗尽[^'"]*\1\s*\)\s*;?\s*""",
+            code,
+        )
+    )
+
+
 def section(source, name):
     obj = source.get(name)
     if not obj:
@@ -774,6 +795,8 @@ def execute(source, key, read, ctx, opts):
                 page = dest, document(doc)
             previous_page = page
             set_page(*page)
+        if stage == 0 and mode == "搜索" and search_limit_notice(page[1]):
+            raise SearchLimit("网站提示搜索次数已耗尽，请稍后重试")
         try:
             result, note = apply_stage(stage, page, parsed, kind, ctx, source)
         except Mismatch as exc:
@@ -835,6 +858,8 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             status, tag = "unsupported", "暂不支持"
         elif isinstance(exc, FetchTimeout):
             status, tag = "failed", "校验超时"
+        elif isinstance(exc, SearchLimit):
+            status, tag = "failed", "站点限流"
         elif isinstance(exc, (Missing, Mismatch)):
             status = "failed"
             tag = (

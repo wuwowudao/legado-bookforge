@@ -48,7 +48,7 @@ else:
         return etree.XPath(expr, smart_strings=False, regexp=False)
 
     def xpath_html(node):
-        return etree.tostring(node, encoding="unicode", method="html")
+        return etree.tostring(node, encoding="unicode", method="html", with_tail=False)
 
     def xpath_text(node):
         return node.text_content()
@@ -645,6 +645,22 @@ def parse(raw, field=False, depth=0):
         ):
             feature("目录排序")
             return ("order", sub(raw[:start]))
+        # A complete quoted URL with one JSON path is data. Do not inject
+        # string-valued fields into JavaScript, even if they look like code.
+        if field and not start and not tail.strip():
+            literal = re.fullmatch(
+                r"""(["'])(https?://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_-]+)*/)"""
+                r"""\{\{(\$\.[A-Za-z_][\w.]{0,95})\}\}(\.[A-Za-z0-9]{1,8})?\1\s*;?""",
+                script.strip(),
+            )
+            if literal:
+                feature("模板")
+                return (
+                    "url_segment",
+                    literal[2],
+                    sub(literal[3], True),
+                    literal[4] or "",
+                )
         check_script(script)
         if not field and not start and not depth and script.strip() == "result":
             raise Unsupported("脚本未提取列表")
@@ -708,10 +724,8 @@ def parse(raw, field=False, depth=0):
         feature("XPath")
         if field and path.endswith("@html") and not path.endswith("/@html"):
             return ("xpath_html", sub(path[:-5], False))
-        return (
-            "xpath",
-            xpath(path[7:] if path.lower().startswith("@xpath:") else path),
-        )
+        expr = path[7:] if path.lower().startswith("@xpath:") else path
+        return ("xpath", xpath(expr), expr)
     if (
         path.lower().startswith("@json:")
         or path.startswith(("$[", "$."))
@@ -865,11 +879,25 @@ def evaluate(root, node, limit=3000, *, list_input=False):
     if typ == "xpath":
         try:
             source = root if isinstance(root, XPathElement) else raw_text(root)
-            return xpath_values(node[1], source, limit)
+            query = node[1]
+            # Legado evaluates // within each selected JXNode. On a document
+            # it still starts at the document root. Keep explicit axes intact.
+            if isinstance(root, XPathElement) and node[2].startswith("//"):
+                expr = node[2]
+                if re.fullmatch(r"//[\w-]+(?:/(?:@[\w-]+|text\(\)))?", expr):
+                    query = xpath("descendant-or-self::" + expr[2:])
+                else:
+                    query = xpath("." + expr)
+            return xpath_values(query, source, limit)
         except (ValueError, TypeError, XPathError, RecursionError):
             raise Unsupported("XPath 求值失败") from None
     if typ == "literal":
         return [node[1]]
+    if typ == "url_segment":
+        segment = value(root, node[2])
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", segment):
+            raise Unsupported("链接中的字段为空或不是单个路径段")
+        return [node[1] + segment + node[3]]
     if typ == "put":
         ctx = current.get()
         for name, child in node[1].items():

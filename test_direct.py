@@ -128,6 +128,83 @@ class DirectTest(unittest.TestCase):
                 raw = '<div class="row"><span data-id="1">一</span></div>'
             self.assertEqual(value(BeautifulSoup(raw, "html.parser"), rule), "一")
 
+    def test_xpath_rows_keep_local_urls_and_ignore_tail(self):
+        self.pages[HOME + "find"] = (
+            '<a href="/home">首页</a><ul><li><a href="/novel/1">春</a></li>'
+            '<li><a href="/novel/2">夏</a></li></ul>'
+        )
+        self.source["ruleSearch"] = {
+            "bookList": "//ul/li",
+            "name": "//a/text()",
+            "bookUrl": "//a/@href",
+        }
+        self.source["ruleToc"] = {
+            "chapterList": "//ol/li/a",
+            "chapterName": "text",
+            "chapterUrl": "href",
+        }
+        self.pages[HOME + "novel/1"] = (
+            '<h1>春</h1><ol><li><a href="a">第一章</a> 下一项</li></ol>'
+        )
+        result = self.check()
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual(result["book"], "春")
+        self.assertEqual(result["branches"][0]["chapter"], "第一章")
+        self.assertEqual(self.calls, list(self.pages))
+
+    def test_xpath_field_in_second_row_is_not_the_first_document_link(self):
+        from expressions import select
+
+        rows = select(
+            '<ul><li><a href="a">甲</a></li><li><a href="b">乙</a></li></ul>',
+            parse("//li"),
+        )
+        self.assertEqual(value(rows[1], parse("@xpath://a/@href", True)), "b")
+        self.assertEqual(value(rows[1], parse("./a/text()", True)), "乙")
+        sibling = parse("@xpath:preceding-sibling::li/a/@href", True)
+        self.assertEqual(value(rows[1], sibling), "a")
+
+    def test_quoted_url_field_is_a_bounded_path_segment(self):
+        rule = parse('@js:"https://books.example.org/novel/{{$.slug}}.html";', True)
+        with patch("expressions.calculate", side_effect=AssertionError("not JS")):
+            self.assertEqual(
+                value({"slug": "spring-2026_A"}, rule),
+                HOME + "novel/spring-2026_A.html",
+            )
+            for slug in (
+                "",
+                "../home",
+                "a/b",
+                "a?b",
+                '";java.log(1);"',
+                "%2f",
+                "a" * 257,
+            ):
+                with self.subTest(slug=slug), self.assertRaises(Unsupported):
+                    value({"slug": slug}, rule)
+        # A real expression still may not interpolate page-supplied code.
+        with self.assertRaises(Unsupported):
+            value(
+                {"slug": "x.y"},
+                parse('@js:"https://books.example.org/"+{{$.slug}}', True),
+            )
+
+    def test_search_quota_alert_is_distinct_from_a_broken_rule(self):
+        notice = """<script>alert('搜索次数已耗尽，请稍后重试')</script>"""
+        self.pages[HOME + "find"] = notice + "<!doctype html><p>搜索</p>"
+        result = self.check()
+        self.assertEqual(result["tags"], ["站点限流"])
+        self.assertFalse(result["timeout"])
+        self.assertIn("次数已耗尽", result["error"])
+        self.assertEqual(self.calls, [HOME + "find"])
+        for normal in (
+            LIST + notice,
+            "<p>搜索次数已耗尽</p>" + LIST,
+            "<script>function message(){alert('搜索次数已耗尽')}</script>" + LIST,
+        ):
+            self.pages[HOME + "find"] = normal
+            self.assertEqual(self.check()["status"], "passed")
+
     def test_steps_and_no_receipt(self):
         self.source["respondTime"] = -1
         result = self.check()
