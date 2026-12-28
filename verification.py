@@ -25,8 +25,8 @@ from fetch import (
     AddressBook,
     FetchTimeout,
     HTTPStatusProblem,
-    PublicAddressUnavailable,
     Problem,
+    PublicAddressUnavailable,
     Reader,
     Request,
     WebViewUnavailable,
@@ -41,8 +41,8 @@ from requests_legacy import (
     split_options,
 )
 from rule_context import (
-    Session,
     ScriptFetchError,
+    Session,
     Unsupported,
     calculate,
     check_script,

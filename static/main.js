@@ -717,7 +717,7 @@ function scopedRows() {
   );
 }
 function networkOnly(r) {
-  if (r.status !== "unsupported" || r.preflight || r.deviceAt) return false;
+  if (!hasIssue(r) || r.preflight || r.deviceAt) return false;
   if (r.networkOnly) return true;
   // Recognize old saved tasks. Never replace mixed script and address errors.
   const errors = (r.branches || []).filter(b => b.error);
@@ -952,7 +952,7 @@ function stepsHTML(r) {
     (r.steps || [])
       .map(
         (s) =>
-          `<div class="step"><span class="badge ${s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.tag === "域名解析" ? "网络待复测" : s.status === "unsupported" ? "未完成" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
+          `<div class="step"><span class="badge ${s.tag === "域名解析" ? "network" : s.error ? "failed" : s.old ? "fixed" : ""}">${safe(s.mode && s.mode !== s.stage ? s.mode + " · " + s.stage : s.stage)} · ${s.error ? (s.tag === "域名解析" ? "网络待复测" : s.status === "unsupported" ? "未完成" : "失败") : s.old ? (checking() ? (r.status === "fixed" ? "已修复" : "试用新规则") : "已调整") : checking() ? "通过" : "已提取"}</span>${safe(s.note || s.error)}<small>${safe(s.old ? s.old + " → " : "")}${safe(s.rule)}</small>${s.old ? "<small>原规则：" + safe(s.reason) + "</small>" : ""}</div>`,
       )
       .join("") || (r.error ? `<p>${safe(r.error)}</p>` : "")
   );

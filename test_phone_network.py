@@ -1,0 +1,206 @@
+"""Direct checks must stay on the default mobile network and isolate DNS failures."""
+
+import os
+import sys
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import fetch
+from fetch import Problem, PublicAddressUnavailable, Reader, Request
+from test_engine import DETAIL, HOME, LIST
+from test_recovery import HOST, PUBLIC, records
+from verification import verify
+
+
+class CurrentNetworkTest(unittest.TestCase):
+    def setUp(self):
+        for scope in (
+            patch.dict(
+                os.environ,
+                {
+                    k: ""
+                    for k in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY")
+                },
+            ),
+            patch("fetch.sys.getandroidapilevel", create=True, return_value=35),
+        ):
+            scope.start()
+            self.addCleanup(scope.stop)
+        self.system = self.hook("socket.getaddrinfo", records("0.0.0.0"))
+        self.phone = self.hook("_phone_addresses", (PUBLIC,))
+        self.external = self.hook("_query_public_dns", ())
+        self.site = self.hook("_download_at", None)
+        self.site.side_effect = self.serve
+        entry = {"bookList": ".book-list a", "name": "text", "bookUrl": "href"}
+        self.source = {
+            "bookSourceUrl": HOME,
+            "searchUrl": "find",
+            "exploreUrl": "推荐::/list",
+            "ruleSearch": entry,
+            "ruleExplore": entry,
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {
+                "chapterList": ".chapters a",
+                "chapterName": "text",
+                "chapterUrl": "href",
+            },
+            "ruleContent": {"content": "#content@text"},
+        }
+
+    def hook(self, target, value):
+        scope = patch("fetch." + target, return_value=value)
+        self.addCleanup(scope.stop)
+        return scope.start()
+
+    def serve(self, request, end, parsed, proxy, ip):
+        self.assertFalse(proxy)
+        self.assertEqual(ip, PUBLIC)
+        return request.url, {
+            "/find": LIST,
+            "/list": LIST,
+            "/novel/1": DETAIL,
+            "/novel/a": '<div id="content">' + "春天" * 42 + "</div>",
+        }[parsed.path]
+
+    def check(self, **options):
+        return verify(self.source, options={"independent": True, **options})
+
+    def test_both_entries_use_one_fresh_lookup_and_no_extra_resolver(self):
+        self.phone.return_value = ("127.0.0.1", "10.0.0.2", "invalid", PUBLIC, PUBLIC)
+        result = self.check()
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual(result["completedSteps"], 8)
+        self.assertEqual(result["dnsRecovery"], ["手机网络重新解析成功"])
+        self.phone.assert_called_once()
+        self.assertEqual(self.phone.call_args.args[0], HOST)
+        self.external.assert_not_called()
+        self.assertEqual(self.system.call_count, 1)
+
+    def test_public_answer_needs_no_extra_query_even_when_opted_in(self):
+        self.system.return_value = records(PUBLIC)
+        self.assertEqual(self.check(publicDns=True)["status"], "passed")
+        self.phone.assert_not_called()
+        self.external.assert_not_called()
+
+    def test_system_lookup_error_still_checks_phone_before_public_dns(self):
+        self.system.side_effect = OSError()
+        result = self.check(publicDns=True)
+        self.assertEqual(result["status"], "passed")
+        self.phone.assert_called_once()
+        self.external.assert_not_called()
+
+    def test_bad_network_is_one_cause_and_can_recover_on_next_check(self):
+        self.phone.return_value = (
+            "::1",
+            "fe80::1%wlan0",
+            "198.18.2.3",
+            "64:ff9b::a00:1",
+        )
+        blocked = self.check()
+        self.assertTrue(blocked["networkOnly"])
+        self.assertEqual(blocked["status"], "unsupported")
+        self.assertEqual(blocked["completedSteps"], 0)
+        self.assertEqual(len(blocked["steps"]), 2)
+        self.assertEqual(blocked["error"].count("手机网络"), 1)
+        self.assertNotIn("搜索未完成", blocked["error"])
+        self.assertNotIn("发现未完成", blocked["error"])
+        self.phone.assert_called_once()
+        self.site.assert_not_called()
+        self.external.assert_not_called()
+        self.phone.return_value = (PUBLIC,)
+        self.assertEqual(self.check()["status"], "passed")
+        self.assertEqual(self.phone.call_count, 2)
+
+    def test_another_entry_can_still_pass_on_a_different_host(self):
+        self.source["exploreUrl"] = "推荐::https://other.example.org/list"
+        self.phone.side_effect = [(), (PUBLIC,)]
+        result = self.check()
+        self.assertEqual(
+            [b["status"] for b in result["branches"]], ["unsupported", "passed"]
+        )
+        self.assertTrue(result["networkOnly"])
+        self.assertEqual(result["completedSteps"], 4)
+        self.assertEqual(self.phone.call_count, 2)
+
+    def test_dns_issue_does_not_hide_a_different_rule_error(self):
+        self.phone.side_effect = [(), (PUBLIC,)]
+        self.source["exploreUrl"] = "推荐::https://other.example.org/list"
+        self.source["ruleExplore"] = {
+            "bookList": ".no-such-book a",
+            "name": "text",
+            "bookUrl": "href",
+        }
+        result = self.check()
+        self.assertNotIn("networkOnly", result)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("书籍列表为空", result["error"])
+
+    def test_private_literal_redirect_and_local_names_are_never_retried(self):
+        for host in (
+            "127.1",
+            "router.lan",
+            "10.0.0.2",
+            "169.254.169.254",
+            "host.local",
+        ):
+            with self.subTest(host=host), self.assertRaises(Problem):
+                Reader()("https://" + host + "/")
+        self.phone.assert_not_called()
+        self.site.assert_not_called()
+        self.external.assert_not_called()
+
+    def test_refresh_does_not_send_post_twice_or_disclose_parameters(self):
+        reader = Reader()
+        reader.public_dns = True
+        self.phone.return_value = ()
+        self.external.return_value = (PUBLIC,)
+        request = Request(HOME + "find?key=private", body=b"secret")
+        reader(request)
+        self.assertEqual(self.phone.call_args.args[0], HOST)
+        self.assertEqual(self.external.call_args.args[0], HOST)
+        self.site.assert_called_once()
+        self.assertEqual(self.site.call_args.args[0].body, b"secret")
+        self.assertEqual(reader.addresses.recovery, ["公网 DNS 复查成功"])
+
+    def test_offline_preflight_does_not_resolve(self):
+        verify(
+            self.source,
+            options={"independent": True, "publicDns": True},
+            preflight=True,
+        )
+        self.phone.assert_not_called()
+        self.system.assert_not_called()
+        self.external.assert_not_called()
+
+    def test_proxy_does_not_use_pinned_recovery(self):
+        with (
+            patch.dict(os.environ, {"HTTPS_PROXY": "https://proxy.example.org"}),
+            self.assertRaises(PublicAddressUnavailable),
+        ):
+            Reader()(HOME)
+        self.phone.assert_not_called()
+        self.site.assert_not_called()
+
+
+class PhoneBridgeTest(unittest.TestCase):
+    def test_timeout_and_host_only(self):
+        java = Mock()
+        network = java.jclass.return_value
+        network.lookup.return_value = [PUBLIC]
+        with patch.dict(sys.modules, {"java": java}):
+            self.assertEqual(fetch._phone_addresses(HOST, time.monotonic() - 1), ())
+            network.lookup.assert_not_called()
+            self.assertEqual(
+                fetch._phone_addresses(HOST, time.monotonic() + 30), (PUBLIC,)
+            )
+            network.lookup.assert_called_once_with(HOST, 4000)
+            network.lookup.side_effect = RuntimeError("no network")
+            self.assertEqual(fetch._phone_addresses(HOST, time.monotonic() + 30), ())
+
+    def test_ipv6_public_result_and_no_scope_leaks(self):
+        ip = "2606:4700:4700::1111"
+        self.assertEqual(
+            fetch._checked_ips((ip, ip + "%wlan0", "::ffff:10.0.0.1", "ff02::1", ip)),
+            (ip,),
+        )
