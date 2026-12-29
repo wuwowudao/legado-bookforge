@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.6.2">正式版 v0.6.2</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.2/legado-bookforge-0.6.2.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.2/legado-bookforge-0.6.2.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.0">正式版 v0.7.0</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.0/legado-bookforge-0.7.0.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.0/legado-bookforge-0.7.0.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
@@ -49,9 +49,12 @@
 | 看到的状态 | 下一步 |
 | --- | --- |
 | 已通过、已修复 | 可在检验页导出。想导出全部通过项，先清除筛选。 |
-| 未通过 | 点开书源查看失败步骤。网页结构变了，可尝试 **修复并复检**。 |
-| 超时待复测 | 稍后点 **仅复测异常**，保留已通过的结果。 |
-| 未完成 | 工坊没能检查完，书源在阅读里仍可能可用。[查看原因和处理方法](docs/兼容性与客户端复检.md) |
+| 网络待复测、超时待复测 | 点 **检测当前网络**。恢复联网后点 **仅复测异常**。 |
+| 网站访问异常 | 查看 HTTP 状态。遇到限流或维护，稍后重试。 |
+| 需登录或验证 | 网站有访问条件。工坊不会代为登录或绕过验证。 |
+| 工坊兼容问题、暂无法判定 | 查看失败步骤，或在安卓端导出异常排查报告。 |
+| 书源规则异常 | 先看失败字段。可用时点 **修复并复检**，通过后才保留修改。 |
+| 未通过、未完成 | 打开旧任务时，点 **工坊直检** 更新结果。[了解兼容范围](docs/兼容性与客户端复检.md) |
 
 - **仅预检规则** 不访问网站。要验证书源能否打开，请点 **工坊直检**。
 - **导出报告** 可选全部、仅异常或当前筛选，含网址和检验详情。导入阅读请用 **导出书源** 生成的文件。

@@ -26,9 +26,9 @@
 
 安装前先确认版本。正式版与测试版独立存储。不同构建的测试版签名可能不同，覆盖失败时请先从旧版导出书源和报告，避免卸载后丢失记录。
 
-### 更新到 v0.6.2
+### 更新到 v0.7.0
 
-- 正在使用 v0.6.1、v0.5.9 或 v0.3.0 正式版时，直接安装 [legado-bookforge-0.6.2.apk](https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.2/legado-bookforge-0.6.2.apk) 即可，无需先卸载。可长按「书源工坊」图标进入「原生直检」。
+- 正在使用 v0.6.2 或 v0.6.1 正式版时，直接安装 [legado-bookforge-0.7.0.apk](https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.0/legado-bookforge-0.7.0.apk) 即可，无需先卸载。可长按「书源工坊」图标进入「原生直检」。
 - 「书源工坊测试版」与正式版可同时安装，两者不共享应用数据。需要迁移的书源请在测试版导出 JSON，再在正式版导入。
 - 从 v0.2.0 或更早版本升级时，请先导出需要保留的内容。旧签名与当前签名不同，无法直接覆盖安装。
 
