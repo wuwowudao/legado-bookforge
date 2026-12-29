@@ -160,7 +160,7 @@ window.bookforgeNgReview = (selected, apply, error) => {
 
 // This is a separate export. Never include source JSON, URLs, script text,
 // response data or raw exception messages in a shareable diagnosis.
-window.bookforgeDiagnostics = async (selected, all) => {
+window.bookforgeDiagnostics = async (selected, all, full = false) => {
   const index = new Map(all.map((row, i) => [row, i + 1]));
   const stage = s => ["搜索", "发现", "详情", "目录", "正文"].includes(s) ? s : "其他";
   const status = s => ["passed", "failed", "unsupported"].includes(s) ? s : "unknown";
@@ -189,11 +189,40 @@ window.bookforgeDiagnostics = async (selected, all) => {
     ]) if (pattern.test(error)) return reason;
     return "其他";
   };
+  const allow = (s, values) => values.includes(s) ? s : undefined;
+  const fault = s => allow(s, ["network", "site", "auth", "engine", "rule", "unknown"]);
+  const reason = s => typeof s === "string" && /^(dns|timeout|quota|refused|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
+  const network = events => (events || []).slice(0, 240).map(e => ({
+    类型: allow(e.kind, ["dns", "request"]),
+    入口: stage(e.mode), 阶段: stage(e.stage),
+    解析方式: allow(e.provider, ["system", "phone", "119.29.29.29", "223.5.5.5"]),
+    结果: allow(e.result, ["ok", "off", "proxy", "timeout", "nonpublic", "mixed", "no_answer",
+      "connect_failed", "http", "tls", "read_timeout", "request_error", "redirect"]),
+    耗时毫秒: number(e.ms), 公网地址数: number(e.count),
+    连接序号: number(e.attempt), HTTP: number(e.code),
+    协议: allow(e.family, ["IPv4", "IPv6", "proxy"]), 方法: allow(e.method, ["GET", "POST"]),
+  }));
+  const total = all.filter(row => row.direct);
+  const summary = { 范围: full ? "全部直检" : "全部直检异常", 任务总数: all.length, 直检总数: total.length,
+    异常数: total.filter(row => ["failed", "unsupported"].includes(row.status)).length };
   const snapshot = selected.map(row => ({
     位置: index.get(row),
     书源指纹: String(row.input.bookSourceUrl),
     直检时间: number(row.directAt),
     状态: status(row.status),
+    故障分类: fault(row.fault),
+    允许备用DNS: typeof row.options?.publicDns === "boolean" ? row.options.publicDns : undefined,
+    备用DNS触发: typeof row.dnsUsed === "boolean" ? row.dnsUsed : undefined,
+    连接尝试: number(row.connectionCount),
+    网络记录: network(row.networkEvents),
+    首轮网络记录: row.firstTimeout ? network(row.firstTimeout.networkEvents) : undefined,
+    入口结果: (row.branches || []).map(b => ({
+      入口: stage(b.mode), 状态: status(b.status), 分类: fault(b.fault), 判定依据: reason(b.reasonCode),
+      首次依据: reason(b.firstSample?.reasonCode), 复测依据: reason(b.secondSample?.reasonCode),
+      换样本通过: b.resampled ? allow(b.sampleKind, ["chapter", "book"]) : undefined,
+      脚本调用: number(b.scriptCalls),
+      脚本引擎: (b.engines || []).filter(e => ["QuickJS", "WebView", "未执行"].includes(e)),
+    })),
     超时后复测: !!row.firstTimeout,
     请求尝试: number(row.requestCount),
     耗时毫秒: number(row.durationMs),
@@ -215,6 +244,7 @@ window.bookforgeDiagnostics = async (selected, all) => {
   }
   const report = {
     format: "bookforge-diagnostics-1",
+    ...summary,
     导出环境: { 工坊: env.app, 安卓API: env.apiLevel, WebView: env.webView, 沙箱支持: env.sandbox, 脚本引擎: env.scriptEngine },
     直检结果: snapshot,
   };

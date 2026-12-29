@@ -4,7 +4,7 @@ from flask import Flask, request, send_from_directory
 
 from categories import catalog
 from engine import make
-from fetch import Problem
+from fetch import Problem, network_test
 from verification import verify
 
 app = Flask(__name__)
@@ -75,6 +75,14 @@ def preflight():
         )
         for row in items
     ]
+
+
+@app.post("/api/network")
+def network():
+    data = request.get_json()
+    if not isinstance(data, dict) or data.keys() - {"publicDns"}:
+        return {"error": "网络检测只支持内置测试域名"}, 400
+    return network_test(data.get("publicDns") is True)
 
 
 @app.post("/api/check")

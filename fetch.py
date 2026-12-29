@@ -201,6 +201,20 @@ class AddressBook(dict):
         super().__init__()
         self.failures = {}
         self.recovery = []
+        self.events = []
+        self.consulted = set()
+        self.stage = ""
+        self.mode = ""
+
+
+def _event(book, kind, result, start, **details):
+    if book is not None and len(book.events) < 240:
+        book.events.append(dict(kind=kind, result=result, mode=book.mode, stage=book.stage,
+                                ms=max(0, round((time.monotonic()-start)*1000)), **details))
+
+
+def _android():
+    return hasattr(sys, "getandroidapilevel") or sys.platform == "android"
 
 
 def _phone_addresses(host, end):
@@ -242,39 +256,89 @@ def _checked_ips(values):
     return tuple(dict.fromkeys(checked))
 
 
-def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=None, recovery=None):
+def _system_ips(host):
     try:
-        ips = [i[4][0] for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+        return [info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
     except OSError:
-        ips = []
-    addresses = [ipaddress.ip_address(ip) for ip in ips]
-    public = tuple(dict.fromkeys(str(ip) for ip in addresses if _is_public(ip)))
-    # Mixed answers are usable only if the transport pins the checked IP.
-    # A WebView or forward proxy might resolve the name again.
-    if public and (pinned or all(_is_public(ip) for ip in addresses)):
+        return []
+
+
+def _providers(phone):
+    if phone:
+        yield "119.29.29.29", _phone_primary_dns
+    yield "223.5.5.5", _query_public_dns
+
+
+def _lookup(host, label, query, end, book):
+    start = time.monotonic()
+    if book is not None:
+        book.consulted.add((host, label))
+    try:
+        raw = tuple(query(host, end))
+        ips = _checked_ips(raw)
+    except (OSError, ValueError, urllib3.exceptions.HTTPError):
+        raw, ips = (), ()
+    result = "ok" if ips else "nonpublic" if raw else "no_answer"
+    _event(book, "dns", result, start, provider=label, count=len(ips))
+    return ips
+
+
+def _recover(host, phone_end, backup_end, book, tried=()):
+    if not _dns_name(host):
+        return
+    phone = phone_end is not None
+    options = []
+    if phone:
+        options.append(("phone", _phone_addresses, phone_end))
+    if backup_end is not None:
+        options.extend((name, query, backup_end) for name, query in _providers(phone))
+    for label, query, end in options:
+        if time.monotonic() >= end or (book is not None and (host, label) in book.consulted):
+            continue
+        result = _lookup(host, label, query, end, book)
+        fresh = tuple(ip for ip in result if ip not in tried)
+        if fresh:
+            if book is not None:
+                book.recovery.append("手机网络重新解析成功" if label == "phone"
+                                     else f"备用 DNS {label} 复查成功")
+            yield fresh
+
+
+def network_test(public_dns=False):
+    """Only query the fixed test name. A successful lookup does not imply HTTP reachability."""
+    book = AddressBook()
+    end = time.monotonic() + 15
+    host = "example.org"
+    _lookup(host, "system", lambda host, _: _system_ips(host), end, book)
+    if _android():
+        _lookup(host, "phone", _phone_addresses, end, book)
+    proxy = os.getenv("https_proxy") or os.getenv("HTTPS_PROXY")
+    for server, query in _providers(_android()):
+        if not public_dns or proxy or time.monotonic() >= end:
+            result = "off" if not public_dns else "proxy" if proxy else "timeout"
+            _event(book, "dns", result, time.monotonic(), provider=server, count=0)
+        else:
+            _lookup(host, server, query, end, book)
+    return {"events": book.events, "testHost": host}
+
+
+def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=None, book=None):
+    start = time.monotonic()
+    ips = _system_ips(host)
+    addresses = [ipaddress.ip_address(ip) for ip in ips if "%" not in ip]
+    public = _checked_ips(ips)
+    # A forward proxy or WebView can re-resolve the host, so it must not use mixed answers.
+    allowed = public and (pinned or len(ips) == sum(_is_public(ip) for ip in addresses))
+    status = "ok" if allowed else "mixed" if public else "nonpublic" if ips else "no_answer"
+    _event(book, "dns", status, start, provider="system", count=len(public))
+    if allowed:
         return public
     if pinned and _dns_name(host):
-        phone = phone_deadline is not None
-        if phone:
-            fresh = _checked_ips(_phone_addresses(host, phone_deadline))
-            if fresh:
-                if recovery is not None:
-                    recovery.append("手机网络重新解析成功")
-                return fresh
-        if dns_deadline is not None:
-            providers = [("223.5.5.5", _query_public_dns)]
-            if phone:
-                providers.insert(0, ("119.29.29.29", _phone_primary_dns))
-            for server, query in providers:
-                if time.monotonic() >= dns_deadline:
-                    break
-                alternate = _checked_ips(query(host, dns_deadline))
-                if alternate:
-                    if recovery is not None:
-                        recovery.append(f"备用 DNS {server} 复查成功")
-                    return alternate
-        if phone or dns_deadline is not None:
-            method = "手机网络" if phone else "系统网络"
+        fresh = next(_recover(host, phone_deadline, dns_deadline, book), ())
+        if fresh:
+            return fresh
+        if phone_deadline is not None or dns_deadline is not None:
+            method = "手机网络" if phone_deadline is not None else "系统网络"
             if dns_deadline is not None:
                 method += "和备用 DNS"
             raise PublicAddressUnavailable(method + "复查后仍无可用公网地址，可换网后复测")
@@ -344,8 +408,8 @@ def download(request, end, addresses, *, public_dns=False):
     url = request.url
     p = urlsplit(url)
     proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
+    book = addresses if isinstance(addresses, AddressBook) else None
     if p.hostname not in addresses:
-        book = addresses if isinstance(addresses, AddressBook) else None
         if book is not None and p.hostname in book.failures:
             raise PublicAddressUnavailable(book.failures[p.hostname])
         android = hasattr(sys, "getandroidapilevel") or sys.platform == "android"
@@ -353,7 +417,7 @@ def download(request, end, addresses, *, public_dns=False):
             addresses[p.hostname] = _public_addresses(
                 p.hostname, pinned=not proxy, dns_deadline=end if public_dns else None,
                 phone_deadline=end if android else None,
-                recovery=book.recovery if book is not None else None,
+                book=book,
             )
         except Problem as exc:
             # Cloud proxy has its own DNS and private-network isolation.
@@ -370,27 +434,53 @@ def download(request, end, addresses, *, public_dns=False):
     if time.monotonic() >= end:
         raise FetchTimeout("域名解析超时")
     resolved = addresses[p.hostname]
-    # Keep the DNS result pinned for this source. On dual-stack mobile
-    # networks one family may have no working route. Only retry a GET which
-    # couldn't establish a connection, never a read timeout or HTTP response.
-    candidates = resolved if isinstance(resolved, tuple) else (resolved,)
-    ip = candidates[0]
-    alternate = None
-    if not proxy and request.method == "GET":
-        alternate = next(
-            (addr for addr in candidates[1:] if (":" in addr) != (":" in ip)), None
-        )
-    try:
-        return _download_at(request, end, p, proxy, ip)
-    except urllib3.exceptions.ConnectTimeoutError:
-        if alternate is None or time.monotonic() >= end:
-            raise FetchTimeout("网站连接超时或无法建立连接") from None
-        try:
-            response = _download_at(request, end, p, proxy, alternate)
-        except urllib3.exceptions.ConnectTimeoutError:
-            raise FetchTimeout("两种网络地址均无法建立连接") from None
-        addresses[p.hostname] = (alternate, ip)
-        return response
+    # Only a failed TCP connect before a GET can be retried. Never replay a POST,
+    # a TLS error, a response, a read timeout or a request through a forward proxy.
+    retry = not proxy and request.method == "GET"
+    tried = set()
+    initial = resolved if isinstance(resolved, tuple) else (resolved,)
+
+    def batches():
+        yield initial
+        if retry:
+            yield from _recover(p.hostname, end if _android() else None,
+                                end if public_dns else None, book, tried)
+
+    for batch in batches():
+        ordered = list(dict.fromkeys(batch))
+        if retry:
+            alternate = next((v for v in ordered if (":" in v) != (":" in ordered[0])), None)
+            if alternate:
+                ordered.insert(1, ordered.pop(ordered.index(alternate)))
+        for ip in ordered:
+            if ip in tried:
+                continue
+            start = time.monotonic()
+            if start >= end:
+                raise FetchTimeout("已达到单站时间上限")
+            tried.add(ip)
+            details = {"family": "proxy" if proxy else "IPv6" if ":" in ip else "IPv4",
+                       "attempt": len(tried), "method": request.method}
+            try:
+                response = _download_at(request, end, p, proxy, ip)
+            except urllib3.exceptions.ConnectTimeoutError:
+                _event(book, "request", "connect_failed", start, **details)
+                if not retry or len(tried) >= 4:
+                    raise FetchTimeout("网站连接超时或无法建立连接") from None
+                continue
+            except HTTPStatusProblem as exc:
+                _event(book, "request", "http", start, code=exc.status, **details)
+                raise
+            except Problem as exc:
+                reason = "read_timeout" if isinstance(exc, FetchTimeout) else (
+                    "tls" if "证书" in str(exc) else "request_error")
+                _event(book, "request", reason, start, **details)
+                raise
+            _event(book, "request", "redirect" if response[1] is None else "ok", start, **details)
+            if not proxy:
+                addresses[p.hostname] = (ip, *(v for v in ordered if v != ip))
+            return response
+    raise FetchTimeout("可用公网地址均无法建立连接")
 
 
 def _download_at(request, end, p, proxy, ip):
@@ -433,7 +523,7 @@ def _download_at(request, end, p, proxy, ip):
             preload_content=False,
             retries=False,
             redirect=False,
-            timeout=urllib3.Timeout(total=min(10, max(1, end - time.monotonic()))),
+            timeout=urllib3.Timeout(total=min(10, max(0.01, end - time.monotonic())), connect=4),
         )
         try:
             if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):

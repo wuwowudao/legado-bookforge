@@ -67,6 +67,81 @@ class CurrentNetworkTest(unittest.TestCase):
     def check(self, **options):
         return verify(self.source, options={"independent": True, **options})
 
+    def test_failed_public_connect_refreshes_then_switches_provider(self):
+        self.system.return_value = records("1.1.1.1")
+        self.phone.return_value = ("1.1.1.1",)
+        self.primary.return_value = ("10.0.0.1", "1.1.1.1")
+        self.external.return_value = (PUBLIC,)
+
+        def serve(request, end, parsed, proxy, ip):
+            if ip == "1.1.1.1":
+                raise fetch.urllib3.exceptions.NewConnectionError(None, "failed")
+            return self.serve(request, end, parsed, proxy, ip)
+
+        self.site.side_effect = serve
+        result = self.check(publicDns=True)
+        self.assertEqual(result["status"], "passed")
+        self.assertTrue(result["dnsUsed"])
+        events = result["networkEvents"]
+        self.assertEqual([e["provider"] for e in events if e["kind"] == "dns"],
+                         ["system", "phone", "119.29.29.29", "223.5.5.5"])
+        self.assertEqual(events[1]["result"], "connect_failed")
+        self.assertEqual(events[5]["attempt"], 2)
+        self.assertEqual(result["connectionCount"], self.site.call_count)
+        self.assertNotIn(HOST, str(events))
+        self.assertNotIn("1.1.1.1", str(events))
+
+    def test_four_unique_connections_maximum_and_no_implicit_permission(self):
+        self.system.return_value = records("1.1.1.1", "1.1.1.1", "8.8.8.8", PUBLIC,
+                                           "2606:4700:4700::1111", "8.8.4.4")
+        self.site.side_effect = fetch.urllib3.exceptions.ConnectTimeoutError()
+        result = self.check(discovery=False)
+        ips = [c.args[-1] for c in self.site.call_args_list]
+        self.assertEqual(ips, ["1.1.1.1", "2606:4700:4700::1111", "8.8.8.8", PUBLIC])
+        self.assertEqual(result["fault"], "network")
+        self.assertFalse(result["repairable"])
+        self.primary.assert_not_called()
+        self.external.assert_not_called()
+
+    def test_no_address_retry_after_http_tls_read_or_post(self):
+        self.system.return_value = records("1.1.1.1", PUBLIC)
+        for error, expected in ((fetch.HTTPStatusProblem(403), "site"),
+                                (fetch.HTTPStatusProblem(429), "site"),
+                                (fetch.HTTPStatusProblem(503), "site"),
+                                (fetch.HTTPStatusProblem(401), "auth"),
+                                (Problem("HTTPS 握手或证书校验失败"), "network"),
+                                (fetch.FetchTimeout("请求超时"), "network")):
+            self.site.reset_mock()
+            self.site.side_effect = error
+            result = self.check(discovery=False, publicDns=True)
+            self.site.assert_called_once()
+            self.assertEqual(result["fault"], expected)
+            self.assertFalse(result["repairable"])
+        self.site.reset_mock()
+        self.site.side_effect = fetch.urllib3.exceptions.ConnectTimeoutError()
+        with self.assertRaises(fetch.FetchTimeout):
+            fetch.download(Request(HOME, body=b"query"), time.monotonic() + 5,
+                           fetch.AddressBook(), public_dns=True)
+        self.site.assert_called_once()
+        self.phone.assert_not_called()
+        self.primary.assert_not_called()
+
+    def test_dns_probe_has_fixed_name_and_off_means_no_query(self):
+        from app import app
+
+        client = app.test_client()
+        self.assertEqual(client.post("/api/network", json={"host": HOST}).status_code, 400)
+        self.system.assert_not_called()
+        data = client.post("/api/network", json={}).get_json()
+        self.assertEqual([e["result"] for e in data["events"]], ["nonpublic", "ok", "off", "off"])
+        self.primary.assert_not_called()
+        self.external.assert_not_called()
+        data = client.post("/api/network", json={"publicDns": True}).get_json()
+        self.assertEqual(len(data["events"]), 4)
+        for provider in (self.primary, self.external):
+            self.assertEqual(provider.call_args.args[0], "example.org")
+        self.site.assert_not_called()
+
     def test_both_entries_use_one_fresh_lookup_and_no_extra_resolver(self):
         self.phone.return_value = ("127.0.0.1", "10.0.0.2", "invalid", PUBLIC, PUBLIC)
         result = self.check()

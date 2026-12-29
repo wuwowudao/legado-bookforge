@@ -128,6 +128,11 @@ def direct(raw, key, public_dns=False):
             "status": response["status"],
             "passedModes": "、".join(passed),
             "networkOnly": response.get("networkOnly", False),
+            "fault": response.get("fault",""),
+            "networkEvents": response.get("networkEvents", []),
+            "dnsEnabled": bool(public_dns),
+            "dnsUsed": response.get("dnsUsed",False),
+            "engines": sorted({name for b in response.get("branches",[]) for name in b.get("engines",[])}),
             "dnsRecovery": response.get("dnsRecovery", []),
             "steps": [
                 {k: s.get(k) for k in ("mode", "stage", "error", "note") if s.get(k)}

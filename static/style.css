@@ -321,9 +321,9 @@ select { min-height: 34px; }
 .chips:empty { display: none; }
 .chips span,.badge { color: var(--text); background: var(--subtle); border-radius: 7px; padding: 2px 7px; }
 .badge { font-weight: 500; font-size: 13px; border-radius: 99px; padding: 4px 9px; color: var(--success); background: #1cc77819; }
-.badge.failed { color: var(--danger); background: #f44a4117; }
+.badge.failed,.badge.rule { color: var(--danger); background: #f44a4117; }
 .badge.made,.badge.fixed,.badge.running { color: var(--accent); background: var(--blue); }
-.badge.timeout,.badge.unsupported,.badge.network { color: var(--warning); background: #fb940d1c; }
+.badge.timeout,.badge.unsupported,.badge.network,.badge.auth,.badge.site,.badge.engine,.badge.unknown { color: var(--warning); background: #fb940d1c; }
 .badge.pending,.badge.waiting { color: var(--sub); background: var(--subtle); }
 #foot,#progress,#pages { padding-top: 15px; font-size: 13px; color: var(--text); }
 #progress { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; }

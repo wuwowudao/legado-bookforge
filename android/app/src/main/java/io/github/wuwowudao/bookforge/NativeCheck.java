@@ -49,7 +49,7 @@ final class NativeCheck extends LinearLayout {
     private final TextView summary, hint;
     private final EditText key;
     private final CheckBox publicDns;
-    private final Button load, run, retry, reload, export;
+    private final Button load, run, retry, reload, export, probe;
     private final ProgressBar progress;
     private volatile boolean cancelled;
     private boolean busy, reading;
@@ -60,6 +60,7 @@ final class NativeCheck extends LinearLayout {
         final int index;
         String status = "pending", detail = "尚未检验";
         boolean queued, networkOnly;
+        String fault = "";
         String passedModes = "";
         Row(int index, JSONObject source) { this.index = index; this.source = source; }
         boolean pending() { return queued || "pending".equals(status); }
@@ -68,6 +69,7 @@ final class NativeCheck extends LinearLayout {
         void finish(String status, String detail, String passedModes) {
             this.status = status;
             networkOnly = false;
+            fault = "";
             this.detail = detail;
             this.passedModes = passedModes;
             queued = false;
@@ -78,6 +80,14 @@ final class NativeCheck extends LinearLayout {
         }
         String label() {
             String prefix = queued ? "上次" : "";
+            switch (fault) {
+                case "network": return prefix + "网络异常";
+                case "site": return prefix + "网站访问异常";
+                case "auth": return prefix + "需要验证";
+                case "engine": return prefix + "工坊兼容性问题";
+                case "rule": return prefix + "书源规则失效";
+                case "unknown": return prefix + "暂无法判定";
+            }
             if (networkOnly) return prefix + "网络待复测";
             switch (status) {
                 case "passed": return prefix + "通过";
@@ -133,6 +143,8 @@ final class NativeCheck extends LinearLayout {
         publicDns.setOnCheckedChangeListener((button, checked) ->
                 activity.getPreferences(0).edit().putBoolean("phoneDnsPair", checked).apply());
         addView(publicDns);
+        probe = button(bar(), "检测当前网络", false, v -> testNetwork());
+        probe.setTag("networkProbe");
         LinearLayout primary = bar();
         primary.setPadding(0,dp(7),0,0);
         load = button(primary, "导入 JSON", false, v -> confirm(this::pick));
@@ -335,15 +347,66 @@ final class NativeCheck extends LinearLayout {
                     String detail = describe(result);
                     String modes = result.optString("passedModes");
                     boolean network = result.optBoolean("networkOnly");
-                    post(() -> apply(r, status, detail, modes, network));
+                    String fault = result.optString("fault");
+                    post(() -> apply(r, status, detail, modes, network, fault));
                 } catch (JSONException | RuntimeException e) {
-                    post(() -> apply(r, "unsupported", "本机引擎未能完成此项，请检查规则或文件大小。", "", false));
+                    post(() -> apply(r, "unsupported", "本机引擎未能完成此项，请检查规则或文件大小。", "", false, "engine"));
                 }
             }
             post(() -> {
                 busy = false;
                 hint.setText(cancelled ? "已停止，未检验的条目保留在列表中。" : "检验结束。点击单条可查看每一步的结果。");
                 refresh();
+            });
+        });
+    }
+
+    private static String networkText(JSONArray events) throws JSONException {
+        StringBuilder out = new StringBuilder();
+        if (events == null) return "";
+        for (int i=0; i<events.length(); i++) {
+            JSONObject e = events.getJSONObject(i);
+            String name = e.optString("provider", e.optString("family"));
+            if ("system".equals(name)) name = "系统解析";
+            if ("phone".equals(name)) name = "手机重查";
+            String state;
+            switch (e.optString("result")) {
+                case "ok": state = "成功"; break;
+                case "off": state = "未开启"; break;
+                case "proxy": state = "使用代理，未查询"; break;
+                case "redirect": state = "重定向"; break;
+                case "http": state = "HTTP " + e.optInt("code"); break;
+                case "connect_failed": state = "连接失败"; break;
+                case "tls": state = "证书或握手异常"; break;
+                case "timeout": case "read_timeout": state = "超时"; break;
+                case "no_answer": case "nonpublic": state = "没有可用公网地址"; break;
+                default: state = "未成功";
+            }
+            out.append(e.optString("stage")).append(" ").append(name).append("  ")
+               .append(state).append("  ").append(e.optInt("ms")).append(" ms\n");
+        }
+        return out.toString();
+    }
+
+    private void testNetwork() {
+        if (busy || reading) return;
+        boolean backup = publicDns.isChecked();
+        probe.setEnabled(false);
+        workers.execute(() -> {
+            String message;
+            try {
+                String payload = new JSONObject().put("publicDns", backup).toString();
+                String json = MainActivity.runtime(activity.getApplicationContext())
+                        .getModule("mobile_engine").callAttr("dispatch", "network", payload).toString();
+                message = "仅查询 example.org 的 DNS，不代表特定网站可访问。\n\n"
+                        + networkText(new JSONObject(json).getJSONArray("events"));
+            } catch (RuntimeException | JSONException ex) { message = "网络检测未能完成"; }
+            String detail = message;
+            post(() -> {
+                probe.setEnabled(!busy && !reading);
+                if (!activity.isFinishing() && !activity.isDestroyed())
+                    new AlertDialog.Builder(activity).setTitle("网络检测").setMessage(detail)
+                        .setPositiveButton("关闭", null).show();
             });
         });
     }
@@ -361,12 +424,18 @@ final class NativeCheck extends LinearLayout {
             if (!mode.isEmpty() && !mode.equals(stage)) text.append(mode).append(" · ");
             text.append(stage).append("　").append(s.optString("error",s.optString("note","通过"))).append("\n");
         }
-        return text.length() == 0 ? result.optString("error", "没有可用步骤") : text.toString().trim();
+        if (text.length() == 0) text.append(result.optString("error", "没有可用步骤")).append("\n");
+        text.append("\n备用 DNS　").append(result.optBoolean("dnsUsed") ? "已查询" :
+                result.optBoolean("dnsEnabled") ? "已开启，未触发" : "关闭").append("\n");
+        JSONArray engines = result.optJSONArray("engines");
+        if (engines != null && engines.length() > 0) text.append("脚本引擎　").append(engines.join("、")).append("\n");
+        return text.append(networkText(result.optJSONArray("networkEvents"))).toString().trim();
     }
 
-    private void apply(Row row, String status, String detail, String passedModes, boolean network) {
+    private void apply(Row row, String status, String detail, String passedModes, boolean network, String fault) {
         row.finish(status, detail, passedModes);
         row.networkOnly = network;
+        row.fault = fault;
         refresh();
     }
 
@@ -395,14 +464,14 @@ final class NativeCheck extends LinearLayout {
         done = passed = failed = incomplete = 0;
         for (Row row : rows) {
             if (row.pending()) continue;
-            if (row.networkOnly) network++;
+            if ("network".equals(row.fault)) network++;
             if ("passed".equals(row.status)) passed++;
             else if ("failed".equals(row.status)) failed++;
             else if ("unsupported".equals(row.status)) incomplete++;
         }
         done = passed + failed + incomplete;
-        summary.setText(done + " / " + rows.size() + "　通过 " + passed + "　未通过 " + failed + "　未完成 " + (incomplete - network)
-                + (network == 0 ? "" : "　网络待复测 " + network));
+        summary.setText(done + " / " + rows.size() + "　通过 " + passed + "　待处理 " + (failed + incomplete - network)
+                + (network == 0 ? "" : "　网络异常 " + network));
         progress.setMax(Math.max(1,rows.size()));
         progress.setProgress(done);
         boolean idle = !reading && !busy;
@@ -413,6 +482,7 @@ final class NativeCheck extends LinearLayout {
         enable(run,!reading && !rows.isEmpty() && !(busy && cancelled));
         key.setEnabled(idle);
         publicDns.setEnabled(idle);
+        enable(probe,idle);
         run.setText(busy ? "停止" : done == 0 ? "开始直检" :
                 done < rows.size() ? "继续直检" : "重新直检");
         adapter.notifyDataSetChanged();

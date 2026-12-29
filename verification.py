@@ -584,7 +584,7 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 if title:
                     return (title, base), f"入口返回详情页 · 《{title}》"
             raise Mismatch("书籍列表为空")
-        prefix = "首本正文 HTTP 404，改验" if ctx.get("skip_book") else "首本"
+        prefix = "换书抽查" if ctx.get("skip_book") else "首本"
         return books[0], f"{prefix}《{books[0][0]}》"
     if stage == 1:
         root = info_root(doc, parsed)
@@ -602,7 +602,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         ) + (" · 独立目录" if href else " · 同页目录")
     if stage == 2:
         chapters = (
-            links(page, parsed, TOC, single=not parsed.get("formatJs"))
+            links(page, parsed, TOC, single=not parsed.get("formatJs"),
+                  skip_book=ctx.get("skip_chapter"))
             if {"chapterList", "chapterName"} <= parsed.keys()
             else []
         )
@@ -615,6 +616,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 chapter["vip"] = vip
         if parsed.get("formatJs"):
             chapters = format_toc(parsed["formatJs"], chapters)
+        if ctx.get("skip_chapter"):
+            chapters = [ch for ch in chapters if ch[1] != ctx["skip_chapter"]]
         if not chapters:
             if parsed.get("chapterList") and select(
                 doc, parsed["chapterList"], limit=1
@@ -741,6 +744,9 @@ def execute(source, key, read, ctx, opts):
             lib = ""
     scope.js_lib = lib
     scope.env["baseUrl"] = scope.base
+    network = getattr(read, "addresses", None)
+    if isinstance(network, AddressBook):
+        network.mode = network.stage = mode
     listing, url, key = prepare(source, key, mode)
     if extra:
         feature("请求头")
@@ -763,11 +769,15 @@ def execute(source, key, read, ctx, opts):
         rule = section(source, group)
         old = rule.get(field) or "未填写"
         ctx.update(stage=stage, rule=old)
+        if isinstance(network, AddressBook):
+            network.stage = STAGES[stage] if stage else mode
         if stage == 2 and "preUpdateJs" in parsed:
             scope.env["book"]["variable"] = calculate(
                 parsed["preUpdateJs"] + "\n;book.variable"
             )
         target = url if isinstance(url, Request) else Request(url)
+        if target.method == "POST":
+            ctx["hasPost"] = True
         if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:
             target = replace(
                 target, headers=tuple((extra | dict(target.headers)).items())
@@ -798,11 +808,29 @@ def execute(source, key, read, ctx, opts):
                 page = dest, document(doc)
             previous_page = page
             set_page(*page)
+        ctx["page"] = page[0]
+        if isinstance(page[1], BeautifulSoup):
+            title = page[1].title
+            if title and re.fullmatch(r"(?i)(登录|用户登录|请先登录|登录验证|验证码|安全验证|sign in|log in)(?:\s*[-_|].*)?",
+                                      title.get_text(strip=True)):
+                raise Unsupported("网站要求登录或验证")
         if stage == 0 and mode == "搜索" and search_limit_notice(page[1]):
             raise SearchLimit("网站提示搜索次数已耗尽，请稍后重试")
         try:
             result, note = apply_stage(stage, page, parsed, kind, ctx, source)
         except Mismatch as exc:
+            # An interstitial served with HTTP 200 is not a broken selector.
+            doc = page[1]
+            plain = doc.get_text(" ", strip=True) if isinstance(doc, BeautifulSoup) else str(doc)
+            if len(plain) < 300:
+                message = re.sub(r"\s+", "", plain)
+                if re.search(r"请先登录|登录后(?:才可|方可|可)?(?:继续)?(?:阅读|查看)|请完成(?:安全|人机)验证|请输入验证码", message):
+                    raise Unsupported("网站要求登录或验证") from None
+                if re.fullmatch(r"(?i)(?:accessdenied|forbidden|拒绝访问|网站维护中|访问过于频繁)[。!！]?", message):
+                    raise Problem("站点拒绝访问或暂时不可用") from None
+            # Keep the visible sample only inside this call. Identical placeholder
+            # pages served at two URLs do not count as independent observations.
+            ctx["sample"] = plain.strip()
             if not ctx["repair"] or group in ctx["patch"] or (kind == 3 and stage == 1):
                 raise
             context = key if stage == 0 else ctx.get("book", "") if stage == 1 else ""
@@ -837,10 +865,41 @@ def execute(source, key, read, ctx, opts):
         )
 
 
-def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=None):
+def diagnose(exc, error):
+    """A failed request or one empty sample cannot establish a broken rule."""
+    if isinstance(exc, PublicAddressUnavailable):
+        return "network", "dns"
+    if isinstance(exc, FetchTimeout):
+        return "network", "timeout"
+    if isinstance(exc, SearchLimit):
+        return "site", "quota"
+    if isinstance(exc, Missing):
+        return "rule", "missing"
+    if isinstance(exc, Mismatch):
+        return "unknown", "single_sample"
+    code = re.search(r"HTTP (\d{3})", error)
+    if code:
+        return ("auth" if code[1] in ("401", "407") else "site"), "http_" + code[1]
+    if "拒绝访问" in error:
+        return "site", "refused"
+    if re.search("验证码|安全验证|人机验证|要求登录|订阅或登录|登录或购买|请先登录", error):
+        return "auth", "interaction"
+    if "证书" in error or "握手" in error:
+        return "network", "tls"
+    if "网络连接" in error or "域名解析" in error:
+        return "network", "connection"
+    if isinstance(exc, WebViewUnavailable) or "WebView" in error:
+        return "engine", "webview"
+    if isinstance(exc, (Unsupported, RecursionError)) or re.search("脚本|解析器|上限|超过 [0-9]+ MB|仅支持", error):
+        return "engine", "unsupported"
+    return "unknown", "insufficient"
+
+
+def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=None, skip_chapter=None):
     ctx = {
         "mode": mode,
         "skip_book": skip_book,
+        "skip_chapter": skip_chapter,
         "steps": [],
         "changes": changes,
         "patch": patch,
@@ -892,12 +951,17 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             )
         if isinstance(exc, PublicAddressUnavailable):
             tag = "域名解析"
-        ctx.update(status=status, error=error, tag=tag)
+        fault, reason = diagnose(exc, error)
+        if fault != "rule" and "失效" in tag and session.independent:
+            tag = (STAGES[stage] if stage else mode) + "待确认"
+        ctx.update(status=status, error=error, tag=tag, fault=fault, reasonCode=reason)
+        ctx["mismatch"] = isinstance(exc, Mismatch)
         ctx["steps"].append(
             {
                 "mode": mode,
                 "stage": STAGES[stage] if stage else mode,
                 "rule": ctx["rule"],
+                "fault": fault, "reasonCode": reason,
                 "error": error,
                 "tag": tag,
                 "status": status,
@@ -905,48 +969,60 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
         )
     finally:
         current.reset(token)
-    # A removed book on a rotating discovery list does not establish whether
-    # the source still works. Try one distinct listing within the same Reader's
-    # deadline. Keep the first 404 visible even when the new sample succeeds.
-    if (
-        mode == "发现"
-        and session.independent
-        and not skip_book
-        and ctx.get("method") == "GET"
-        and ctx.get("missing_chapter")
-    ):
-        first_url = session.env["book"].get("bookUrl")
-        if first_url:
-            other = branch(
-                source,
-                key,
-                read,
-                mode,
-                opts,
-                False,
-                changes,
-                patch,
-                skip_book=first_url,
-            )
+    # At most one distinct successful sample. Reuse cached GET documents and the
+    # original deadline. Never replay POSTs, script calls, or interactive requests.
+    if (session.independent and not (skip_book or skip_chapter)
+            and ctx.get("method") == "GET" and not ctx.get("hasPost") and not session.js_count
+            and (ctx.get("missing_chapter") or (ctx.get("mismatch") and ctx["stage"] >= 1))):
+        first_book = session.env["book"].get("bookUrl")
+        first_chapter = session.env["chapter"].get("url")
+        choices = [("book", first_book)]
+        if ctx["stage"] == 3:
+            # Preserve discovery's alternate-book check for a removed first listing.
+            choices.insert(1 if mode == "发现" and ctx.get("missing_chapter") else 0,
+                           ("chapter", first_chapter))
+        for sample, address in choices:
+            if not address:
+                continue
+            chapter = sample == "chapter"
+            other = branch(source, key, read, mode, opts, False, changes, patch,
+                           skip_chapter=address if chapter else None,
+                           skip_book=None if chapter else address)
+            action = "换章" if chapter else "换书"
+            first = {"stage": ctx["steps"][-1]["stage"], "reasonCode": ctx["reasonCode"]}
+            if ctx.get("missing_chapter"):
+                first["httpStatus"] = 404
             if other["status"] == "passed" and not other.get("linkOnly"):
-                other["resampled"] = True
-                other["firstSample"] = {"stage": "正文", "httpStatus": 404}
-                other["steps"][-1]["note"] += " · 发现首本正文 HTTP 404，换书后通过"
+                other.update(resampled=True, sampleKind=sample, firstSample=first)
+                other["steps"][-1]["note"] += f" · {action}后通过"
+                other.pop("_page", None)
+                other.pop("_sample", None)
                 return other
-            if other.get("tag") in ("校验超时", "HTTP 429", "HTTP 503"):
-                other["firstSample"] = {"stage": "正文", "httpStatus": 404}
-                other["steps"][-1]["error"] += " · 首本正文 HTTP 404，换书复测中止"
+            if other.get("fault") in ("auth", "network", "site", "engine") and other.get("reasonCode") != "http_404":
+                other["firstSample"] = first
+                other.pop("_page", None)
+                other.pop("_sample", None)
                 return other
-            if other.get("book") and other.get("error"):
-                # Keep the first failure as the verdict, but record where the
-                # distinct book stopped instead of silently losing its outcome.
-                stage = other["steps"][-1]["stage"]
-                ctx["secondSample"] = {
-                    "stage": stage,
-                    "status": other["status"],
-                    "tag": other["tag"],
-                }
-                ctx["steps"][-1]["error"] += f" · 换书复测停在{stage}（{other['tag']}）"
+            if not other.get("chapter" if chapter else "book"):
+                continue
+            last = other["steps"][-1]
+            ctx["secondSample"] = {"stage": last["stage"], "status": other["status"],
+                                   "reasonCode": other.get("reasonCode"), "tag": other.get("tag")}
+            ctx["steps"][-1]["error"] += f" · {action}复测停在{last['stage']}（{other.get('tag', '待确认')}）"
+            if (ctx.get("mismatch") and other.get("reasonCode") == "single_sample"
+                    and last["stage"] == first["stage"] and last.get("rule") == ctx["rule"]
+                    and other.get("error") == ctx["error"] and other.get("_page")
+                    and ctx.get("page") and other["_page"] != ctx["page"]
+                    and other.get("_sample") and ctx.get("sample")
+                    and other["_sample"] != ctx["sample"]):
+                ctx.update(fault="rule", reasonCode="two_samples", tag=last["stage"]+"规则失效")
+                ctx["steps"][-1].update(fault="rule",reasonCode="two_samples",tag=ctx["tag"])
+            break
+    if skip_book or skip_chapter:
+        ctx["_page"] = ctx.get("page")
+        ctx["_sample"] = ctx.get("sample")
+    ctx["scriptCalls"] = session.js_count
+    ctx["engines"] = sorted(session.engines)
     ctx["features"] = sorted(session.features)
     return {
         k: v
@@ -961,6 +1037,13 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             "book",
             "chapter",
             "secondSample",
+            "_page",
+            "_sample",
+            "fault",
+            "reasonCode",
+            "scriptCalls",
+            "engines",
+            "hasPost",
             "key",
             "linkOnly",
             "method",
@@ -1007,6 +1090,7 @@ def verify(
                 else {}
             ),
             "error": "没有发现入口，未执行校验",
+            "fault": "unknown", "faults": ["unknown"], "repairable": False,
             "steps": [],
             "patch": {},
             "preflight": preflight,
@@ -1075,6 +1159,15 @@ def verify(
         if type(getattr(read, "count", None)) is int:
             result["requestCount"] = read.count
     network = getattr(read, "addresses", None)
+    if errors:
+        faults = list(dict.fromkeys(p.get("fault","unknown") for p in errors))
+        result["faults"] = faults
+        result["fault"] = next(f for f in ("auth","network","site","engine","unknown","rule") if f in faults)
+        result["repairable"] = faults == ["rule"] and not preflight
+    if isinstance(network, AddressBook):
+        result["networkEvents"] = network.events
+        result["connectionCount"] = sum(e["kind"]=="request" for e in network.events)
+        result["dnsUsed"] = any(e.get("provider") in ("119.29.29.29","223.5.5.5") for e in network.events)
     if isinstance(network, AddressBook) and network.recovery:
         result["dnsRecovery"] = list(dict.fromkeys(network.recovery))
     if queued:

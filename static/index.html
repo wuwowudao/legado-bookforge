@@ -124,7 +124,7 @@
           <div class="switchrow">
             <div>
               <label for="publicDns">公网 DNS 复查</label>
-              <p id="dnsNote">系统找不到公网地址时，仅将域名发给阿里公共 DNS 复查。开启后可点「仅复测异常」。</p>
+              <p id="dnsNote">系统找不到公网地址或 GET 无法连接时，仅将域名发给阿里公共 DNS 复查。开启后可点「仅复测异常」。</p>
             </div>
             <input type="checkbox" id="publicDns" role="switch" aria-describedby="dnsNote" />
           </div>
@@ -134,14 +134,16 @@
               <button id="directCheck" title="重新联网，包含预检未完成和已有客户端结果的书源">工坊直检</button>
               <button id="continueDirect" hidden title="只直检当前筛选范围内尚未检验的书源">继续直检</button>
               <button id="retryIssues" hidden title="仅直检当前筛选中未通过、超时和未完成的书源">仅复测异常</button>
+              <button id="networkTest">检测当前网络</button>
               <button id="preflight" title="只分析规则，不请求网站或运行脚本">
                 仅预检规则
               </button>
               <button id="native">阅读客户端复检</button>
             </div>
             <div id="diagnosticPanel" hidden>
-              <button id="diagnostic" class="outline">导出排查报告</button>
-              <span>仅含筛选范围内的直检结果、书源指纹和版本信息，不含网址、规则、书名或正文。</span>
+              <button id="diagnostic" class="outline">导出异常排查报告</button>
+              <button id="diagnosticAll" class="outline">导出全部直检记录</button>
+              <span>排查报告覆盖整个任务，不受筛选影响。仅含直检记录、书源指纹和环境信息，不含网址、规则、书名或正文。</span>
             </div>
           </div>
           <p class="hint" id="checkHint">优先使用书源自带的校验关键词。</p>
@@ -159,7 +161,7 @@
           <div class="switchrow">
             <div>
               <label for="repair">自动修复</label>
-              <p>先检验原规则，再尝试修复失效的选择器</p>
+              <p>仅对上次确认规则异常的书源尝试修复选择器，复检通过后写入</p>
             </div>
             <input type="checkbox" id="repair" role="switch" />
           </div>

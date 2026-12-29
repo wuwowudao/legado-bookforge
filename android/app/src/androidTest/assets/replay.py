@@ -188,6 +188,18 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
     primary.assert_not_called()
     on = json.loads(native_direct(json.dumps(two), "", True))
     assert on["status"] == "passed" and len(on["steps"]) == 8, on
+    assert on["dnsUsed"] and on["dnsEnabled"]
+    assert on["networkEvents"][2]["provider"] == "119.29.29.29"
+    assert all("url" not in e and "host" not in e for e in on["networkEvents"])
     assert on["dnsRecovery"] == ["备用 DNS 119.29.29.29 复查成功"]
     primary.assert_called_once()
     secondary.assert_not_called()
+
+
+# Check both fixed providers without calling them when the user has opted out.
+with patch("fetch._android", return_value=True), \
+        patch("fetch._system_ips", return_value=["1.1.1.1"]), \
+        patch("fetch._phone_addresses", return_value=()), \
+        patch("fetch._phone_primary_dns", side_effect=AssertionError), \
+        patch("fetch._query_public_dns", side_effect=AssertionError):
+    assert [e["result"] for e in run("network", publicDns=False)["events"]] == ["ok", "no_answer", "off", "off"]

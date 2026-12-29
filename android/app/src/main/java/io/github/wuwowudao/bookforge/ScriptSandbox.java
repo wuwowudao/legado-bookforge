@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit;
 
 /** Rule snippets never run in the UI WebView or receive Android/Python callbacks. */
 public final class ScriptSandbox {
+    private static final ThreadLocal<String> last = new ThreadLocal<>();
+    public static String lastProvider() { return last.get(); }
     private static volatile Context context;
     static volatile boolean nativeOnly;
     // Older AndroidX providers transport strings over the shared Binder buffer.
@@ -27,6 +29,7 @@ public final class ScriptSandbox {
     }
 
     public static synchronized String evaluate(String program) throws Exception {
+        last.set("未执行");
         boolean small = program.length() <= SYSTEM_PROGRAM_LIMIT;
         if (program.length() > RuleChannel.INPUT_LIMIT)
             throw new IllegalArgumentException("脚本输入过长");
@@ -42,6 +45,7 @@ public final class ScriptSandbox {
         }
         if (!nativeOnly && small && Boolean.TRUE.equals(systemReady)) {
             try {
+                last.set("WebView");
                 return evaluateSystem(program);
             } catch (InterruptedException e) {
                 throw e;
@@ -58,6 +62,7 @@ public final class ScriptSandbox {
         }
         if (fallback == null) fallback = new RuleChannel();
         try {
+            last.set("QuickJS");
             return fallback.evaluate(context, program);
         } catch (Exception e) {
             fallback.close(context);

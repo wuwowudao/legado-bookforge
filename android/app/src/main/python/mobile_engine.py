@@ -9,7 +9,7 @@ os.environ["SSL_CERT_FILE"] = certifi.where()
 
 from categories import catalog
 from engine import make
-from fetch import Problem
+from fetch import Problem, network_test
 from js_worker import RUNTIME
 from rule_context import Unsupported
 from verification import verify
@@ -24,7 +24,13 @@ def isolated_eval(payload):
         "globalThis.__job=JSON.parse(" + json.dumps(payload.decode()) + ");" + RUNTIME
     )
     try:
-        return str(sandbox.evaluate(program))
+        from rule_context import current
+        try:
+            return str(sandbox.evaluate(program))
+        finally:
+            context = current.get(None)
+            if context is not None:
+                context.engines.add(str(sandbox.lastProvider()))
     except jclass("java.lang.Exception") as exc:
         # Report infrastructure errors without exposing user script text.
         if isinstance(exc, jclass("java.util.concurrent.TimeoutException")):
@@ -65,6 +71,11 @@ def dispatch(endpoint, payload):
         if len(payload.encode()) > 8 * 1024 * 1024:
             raise Problem("复检书源过多，请缩小范围")
         result = check_device(json.loads(payload))
+    elif endpoint == "network":
+        options = json.loads(payload)
+        if not isinstance(options, dict) or options.keys() - {"publicDns"}:
+            raise Problem("网络检测只支持内置测试域名")
+        result = network_test(options.get("publicDns") is True)
     elif endpoint == "categories":
         result = catalog()
     else:

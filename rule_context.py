@@ -36,6 +36,7 @@ class Session:
     variables: dict = field(default_factory=dict)
     features: set = field(default_factory=set)
     js_count: int = 0
+    engines: set = field(default_factory=set)
     js_lib: str = ""
     independent: bool = False
     oversized_library: bool = False
@@ -312,6 +313,9 @@ def _run_worker(job):
         from mobile_engine import isolated_eval
 
         return json.loads(isolated_eval(payload))
+    session = current.get(None)
+    if session is not None:
+        session.engines.add("QuickJS")
     proc = subprocess.run(
         [
             sys.executable,

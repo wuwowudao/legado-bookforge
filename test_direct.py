@@ -77,6 +77,7 @@ class DirectTest(unittest.TestCase):
         )
 
     def test_content_cleanup_stays_within_one_paragraph(self):
+        self.pages[HOME + "novel/b"] = "<main>第二章缺少正文</main>"
         self.source["ruleContent"] = {
             "content": "#content@html",
             "replaceRegex": "##.*本章完.*",
@@ -227,7 +228,39 @@ class DirectTest(unittest.TestCase):
         self.pages[HOME + "find"] = "<div></div>"
         self.assertEqual(self.check()["status"], "failed")
 
+    def test_second_chapter_can_rescue_an_empty_first_sample(self):
+        self.pages[HOME + "novel/a"] = "<p>本章已删除</p>"
+        self.pages[HOME + "novel/b"] = '<div id="content">春天</div>'
+        result = self.check()
+        self.assertEqual(result["status"], "passed")
+        branch = result["branches"][0]
+        self.assertEqual(branch["sampleKind"], "chapter")
+        self.assertEqual(branch["firstSample"]["reasonCode"], "single_sample")
+        self.assertNotIn("_sample", branch)
+
+    def test_only_distinct_evidence_is_repairable(self):
+        self.pages[HOME + "novel/a"] = self.pages[HOME + "novel/b"] = "<p>暂无内容</p>"
+        result = self.check()
+        self.assertEqual(result["fault"], "unknown")
+        self.assertFalse(result["repairable"])
+        self.pages[HOME + "novel/a"] = "<p>新正文第一页</p>"
+        self.pages[HOME + "novel/b"] = "<p>新正文第二页</p>"
+        result = self.check()
+        self.assertEqual(result["fault"], "rule")
+        self.assertEqual(result["branches"][0]["reasonCode"], "two_samples")
+        self.assertTrue(result["repairable"])
+        self.assertNotIn("新正文", json.dumps(result, ensure_ascii=False))
+
+    def test_interstitial_is_not_a_rule_failure(self):
+        for text, expected in (("请先登录", "auth"), ("请输入验证码", "auth"), ("访问过于频繁", "site")):
+            self.pages[HOME + "novel/a"] = "<p>" + text + "</p>"
+            result = self.check()
+            self.assertEqual(result["fault"], expected)
+            self.assertFalse(result["repairable"])
+            self.assertNotIn(HOME + "novel/b", self.calls)
+
     def test_original_only(self):
+        self.pages[HOME + "novel/b"] = "<main>第二章缺少正文</main>"
         self.source["ruleContent"]["content"] = "#missing@text"
         result = self.check(repair=True)
         self.assertEqual(result["status"], "failed")

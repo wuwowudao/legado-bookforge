@@ -307,14 +307,16 @@ public class MobileTest {
                 + "window.bookforgeSave=(name,text)=>{window.reportData=text};render();$('retryIssues').click()");
             waitFor(activity, "!busy && requests.length===2");
             assertEquals("true", eval(activity, "requests.every(Boolean) && rows[0].status==='passed' && !rows[0].direct"));
-            eval(activity, "$('diagnostic').click()");
+            eval(activity, "filter='passed';rows[1].networkEvents=[{kind:'dns',provider:'privateDNS',"
+                + "result:'ok',ms:120,host:'privateHost'}];render();$('diagnostic').click()");
             waitFor(activity, "!!window.reportData");
             assertEquals("true", eval(activity, "(()=>{const report=JSON.parse(reportData);"
                 + "return report.导出环境.安卓API>0 && !!report.导出环境.工坊 && report.直检结果.length===2"
                 + " && report.直检结果[0].位置===2 && report.直检结果[1].书源指纹.length===64"
-                + " && report.直检结果[0].步骤[0].原因==='HTTP 403'"
+                + " && report.直检结果[0].步骤[0].原因==='HTTP 403' && report.任务总数===3 && report.异常数===2"
+                + " && report.直检结果[0].网络记录[0].耗时毫秒===120"
                 + " && !/private|example[.]org/i.test(reportData)})()"));
-            eval(activity, "document.querySelector('[data-index=\"1\"]').click(); $('recheck').click()");
+            eval(activity, "filter='all';render();document.querySelector('[data-index=\"1\"]').click(); $('recheck').click()");
             waitFor(activity, "!busy && requests.length===3");
             assertEquals("true", eval(activity, "requests.every(Boolean)"));
         }

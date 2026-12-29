@@ -68,8 +68,13 @@ const states = {
   failed: "未通过",
   timeout: "超时待复测",
   network: "网络待复测",
+  site: "网站访问异常",
+  auth: "需登录或验证",
+  engine: "工坊兼容问题",
+  rule: "书源规则异常",
+  unknown: "暂无法判定",
   partial: "部分入口通过",
-  resampled: "换书后通过",
+  resampled: "换样本后通过",
   unsupported: "未完成",
   running: "处理中",
   waiting: "排队中",
@@ -163,10 +168,28 @@ $("help").onclick = () =>
 const checks = Object.fromEntries(
   Array.from($("options").querySelectorAll("input"), (el) => [el.name, el]),
 );
+let probing = false;
+$("networkTest").onclick = async () => {
+  if (probing || busy || importing) return;
+  probing = true;
+  $("networkTest").textContent = "检测中…";
+  $("networkTest").disabled = true;
+  try {
+    const data = await post("network", {publicDns: $("publicDns").checked}, new AbortController().signal);
+    dialog("当前网络检测", "<p>仅检查 example.org 的域名解析。能解析不代表所有书源都可连接。</p>" +
+      data.events.map(e => "<p>" + safe(eventLine(e)) + "</p>").join(""));
+  } catch {
+    toast("网络检测未完成，书源结果保持不变");
+  } finally {
+    probing = false;
+    $("networkTest").textContent = "检测当前网络";
+    render();
+  }
+};
 const dnsPreference = window.bookforgeRequest ? "bookforge.phoneDnsPair" : "bookforge.publicDns";
 if (window.bookforgeRequest) {
   document.querySelector('label[for="publicDns"]').textContent = "备用 DNS";
-  $("dnsNote").textContent = "先用手机网络自动重查。开启后仍无结果时，依次向 119.29.29.29（明文）和 223.5.5.5（HTTPS）查询域名。";
+  $("dnsNote").textContent = "先用手机网络。解析失败或 GET 无法连接时自动重查。开启后仍无结果会依次向 119.29.29.29（明文）和 223.5.5.5（HTTPS）查询域名。";
 }
 // Explicit local preference. Imported sources and past tasks must not enable it.
 try {
@@ -721,13 +744,16 @@ function scopedRows() {
 }
 function networkOnly(r) {
   if (!hasIssue(r) || r.preflight || r.deviceAt) return false;
+  if (r.fault) return r.fault === "network";
   if (r.networkOnly) return true;
   // Recognize old saved tasks. Never replace mixed script and address errors.
   const errors = (r.branches || []).filter(b => b.error);
   return errors.length > 0 && errors.every(b =>
     /域名只返回内网或无效地址|域名解析失败|未取得公网地址|禁止访问本机、内网和保留地址/.test(b.error));
 }
+const issueTypes = ["network", "site", "auth", "engine", "rule", "unknown"];
 function rowState(r) {
+  if (hasIssue(r) && issueTypes.includes(r.fault)) return r.fault;
   if (networkOnly(r)) return "network";
   return r.input && r.status === "failed" && r.timeout ? "timeout" : r.status;
 }
@@ -738,6 +764,7 @@ function passedModes(r) {
     .map((b) => b.mode);
 }
 function matchesFilter(r, state) {
+  if (state === "timeout") return hasIssue(r) && !!r.timeout;
   if (state === "partial") return passedModes(r).length > 0;
   if (state === "resampled")
     return r.direct && r.status === "passed" && r.branches?.some((b) => b.resampled);
@@ -817,7 +844,7 @@ function summary(r) {
   const good = passedModes(r);
   if (networkOnly(r))
     return (good.length ? good.join("、") + "通过 · " : "") +
-      (r.networkOnly ? r.error : "上次未取得公网地址，点「仅复测异常」重新检查");
+      (r.networkOnly || r.fault ? r.error : "上次未取得公网地址，点「仅复测异常」重新检查");
   if (good.length) return good.join("、") + "通过 · " + r.error;
   if (r.direct && r.status === "unsupported")
     return "直检未完成 · 已完成 " + r.completedSteps + " 步 · " + r.error;
@@ -829,7 +856,7 @@ function summary(r) {
       r.branches
         .map(
           (b) =>
-            b.mode + (b.resampled ? " · 换书后通过" : "") + " · " + (b.book ? "《" + b.book + "》" : states[b.status]),
+            b.mode + (b.resampled ? (b.sampleKind === "chapter" ? " · 换章后通过" : " · 换书后通过") : "") + " · " + (b.book ? "《" + b.book + "》" : states[b.status]),
         )
         .join(" / ") +
       (r.branches.some((b) => b.linkOnly) ? " · 未请求正文" : "") +
@@ -851,11 +878,11 @@ function render() {
   const stats = check
     ? ["all", "pending", "passed", "fixed", "failed", "unsupported"]
     : ["all", "made", "failed"];
-  if (check && (filter === "timeout" || scope.some((r) => rowState(r) === "timeout")))
+  if (check && (filter === "timeout" || scope.some((r) => matchesFilter(r, "timeout"))))
     stats.push("timeout");
   const match = (s) => scope.filter((r) => matchesFilter(r, s));
   if (check) {
-    for (const s of ["network", "partial", "resampled"])
+    for (const s of [...issueTypes, "partial", "resampled"])
       if (filter === s || scope.some((r) => matchesFilter(r, s))) stats.push(s);
   }
   $("filters").innerHTML = stats
@@ -878,9 +905,15 @@ function render() {
   $("retryIssues").hidden = !issues;
   $("retryIssues").disabled = busy || importing || !issues;
   $("retryIssues").textContent = "仅复测异常 (" + issues + ")";
-  const diagnostics = window.bookforgeDiagnostics && check && current.some(r => r.direct);
+  const directRows = rows.filter(r => r.direct);
+  const diagnostics = window.bookforgeDiagnostics && check && directRows.length;
+  const abnormal = directRows.filter(hasIssue).length;
+  $("diagnostic").textContent = "导出异常排查报告 (" + abnormal + ")";
+  $("diagnosticAll").textContent = "导出全部直检记录 (" + directRows.length + ")";
+  $("networkTest").disabled = busy || importing || probing;
   $("diagnosticPanel").hidden = !diagnostics;
-  $("diagnostic").disabled = busy || importing || !diagnostics;
+  $("diagnosticAll").disabled = busy || importing || !diagnostics;
+  $("diagnostic").disabled = busy || importing || !abnormal;
   $("preflight").disabled =
     busy ||
     importing ||
@@ -890,7 +923,7 @@ function render() {
     "阅读客户端复检" + (nDevice ? " (" + nDevice + ")" : "");
   $("report").hidden = !check;
   $("report").disabled =
-    busy || !current.some((r) => r.status !== "pending" || r.preflight);
+    busy || importing || !rows.some((r) => r.status !== "pending" || r.preflight);
   $("total").textContent = rows.length;
   if (check) {
     const only = scope.filter(isDiscoveryOnly).length;
@@ -944,12 +977,31 @@ function render() {
       .join("") ||
     `<div class="empty"><img src="/static/book.svg" alt=""><strong>${rows.length ? "暂无此类结果" : check ? "等待添加书源" : "等待制作书源"}</strong><p>${rows.length ? "切换筛选查看其他结果" : check ? "从制作结果添加，或导入已有的 JSON 书源" : "添加网站并开始制作，制作结果将在这里显示"}</p></div>`;
   $("foot").hidden = busy || !rows.length;
-  const failed = current.filter((r) => r.status === "failed");
+  const failed = current.filter((r) => r.status === "failed" && (!check || r.repairable === true));
   $("foot").innerHTML =
-    `<span>${good} 个可导出${!check && good ? " · 尚未检验" : ""}</span>${failed.length ? '<button id="retry">' + (check ? "修复未通过项" : "重试制作") + "</button>" : ""}`;
+    `<span>${good} 个可导出${!check && good ? " · 尚未检验" : ""}</span>${failed.length ? '<button id="retry">' + (check ? "修复确认异常的规则" : "重试制作") + "</button>" : ""}`;
   if ($("retry")) $("retry").onclick = () => batch(failed, true);
 }
 
+function engines(r) {
+  return [...new Set((r.branches || []).flatMap(b => b.engines || []))];
+}
+function eventLine(e) {
+  const source = {system:"系统 DNS", phone:"手机网络刷新"}[e.provider] || e.provider;
+  const status = {ok:"成功", off:"已关闭", proxy:"代理接管", timeout:"超时", no_answer:"未取得结果",
+    nonpublic:"无公网地址", mixed:"混合地址", connect_failed:"连接失败", http:"HTTP " + e.code,
+    tls:"证书或握手异常", read_timeout:"读取超时", redirect:"重定向", request_error:"请求异常"};
+  return [e.mode, e.stage !== e.mode && e.stage, source || [e.method, e.family, "第"+e.attempt+"次"].join(" "),
+    status[e.result] || "未知", e.count > 0 && e.count+" 个公网地址", e.ms+" ms"].filter(Boolean).join(" · ");
+}
+function networkDetails(r) {
+  if (!r.networkEvents) return "";
+  const info = r.dnsUsed ? "已查询" : r.options?.publicDns ? "开启，未触发" : "已关闭";
+  const calls = (r.branches || []).reduce((n,b) => n + (b.scriptCalls || 0), 0);
+  return "<details><summary>备用 DNS " + info + " · 连接 " + Number(r.connectionCount) +
+    " 次</summary>" + (calls ? "<p>脚本调用 " + calls + " 次　" + safe(engines(r).join("、")) + "</p>" : "") +
+    r.networkEvents.map(e => "<p>" + safe(eventLine(e)) + "</p>").join("") + "</details>";
+}
 function stepsHTML(r) {
   return (
     (r.steps || [])
@@ -995,6 +1047,7 @@ $("list").onclick = (e) => {
      ${r.firstTimeout ? "<p>首轮超时，已复测一次。以下为复测结果。<br>首轮记录　" + safe(r.firstTimeout.error || "请求超时") + "</p>" : ""}
      ${r.timeout ? "<p>当前网络或设备未在时限内完成检验。可单条重试。</p>" : ""}
      ${technicalSummary(r)}
+     ${networkDetails(r)}
      ${r.direct ? "<p>工坊直检 · 已完成 " + Number(r.completedSteps || 0) + " 步" +
        (Number.isInteger(r.requestCount) ? " · 请求尝试 " + r.requestCount + " 次" : "") +
        "。仅使用本次结果。</p>" : ""}
@@ -1013,7 +1066,7 @@ $("list").onclick = (e) => {
      </details>
      <button id="recheck" class="primary">${r.direct ? "重新直检" : r.status === "pending" ? "检验此书源" : "重新检验"}</button>
      ${!r.direct ? '<button id="directOne" class="outline">工坊直检此条</button>' : ""}
-     ${rowState(r) === "failed" ? '<button id="repairOne" class="outline">修复并复检</button>' : ""}`,
+     ${r.repairable === true ? '<button id="repairOne" class="outline">修复并复检</button>' : ""}`,
   );
   const saveEdit = () => {
     if ($("edited").value === $("edited").defaultValue) return true;
@@ -1393,20 +1446,20 @@ function requestFor(r, repair, rules, independent = false) {
   return {
     source,
     key: $("checkKey").value.trim(),
-    repair,
+    repair: repair && r.repairable === true,
     options: { ...readSettings(), independent, publicDns: $("publicDns").checked },
   };
 }
-async function post(endpoint, value) {
+async function post(endpoint, value, signal = progress?.controller.signal) {
   if (window.bookforgeRequest) {
-    return window.bookforgeRequest(endpoint, value, progress.controller.signal);
+    return window.bookforgeRequest(endpoint, value, signal);
   }
   const response = await fetch("/api/" + endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(value),
     signal: AbortSignal.any([
-      progress.controller.signal,
+      signal,
       AbortSignal.timeout(
         endpoint === "check" ? (value.options.timeout + 10) * 1000 : 65000,
       ),
@@ -1560,6 +1613,7 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
         data = {
           status: "failed",
           timeout,
+          fault: timeout ? "network" : "engine",
           steps: [],
           rules: [],
           error: timeout
@@ -1579,9 +1633,11 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
       }
       if (progress.retrying) {
         data.firstTimeout = timedOut.get(r);
-      } else if (retry && data.status === "failed" && data.timeout === true) {
+      } else if (retry && data.status === "failed" && data.timeout === true &&
+          !(data.networkEvents || []).some(e => e.method === "POST" || ["read_timeout", "tls", "http"].includes(e.result)) &&
+          !(data.branches || []).some(b => b.method === "POST" || b.hasPost || b.scriptCalls)) {
         const { error, durationMs, mode } = data;
-        timedOut.set(r, { error, durationMs, mode });
+        timedOut.set(r, { error, durationMs, mode, networkEvents: data.networkEvents });
       }
       finish(r, data);
       render();
@@ -1613,10 +1669,11 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
   }
   if (direct && !progress.stopped) {
     const count = (state) => items.filter((r) => r.status === state).length;
-    const network = items.filter(networkOnly).length;
-    toast("工坊直检共 " + items.length + " 条，通过 " + count("passed") +
-      " 条，未通过 " + count("failed") + " 条，未完成 " + (count("unsupported") - network) + " 条" +
-      (network ? "，网络待复测 " + network + " 条" : ""));
+    const issues = [...issueTypes, "timeout", "failed", "unsupported"].map(type => {
+      const n = items.filter(r => rowState(r) === type).length;
+      return n ? states[type] + " " + n : "";
+    }).filter(Boolean);
+    toast(["工坊直检 " + items.length + " 条", "通过 " + count("passed"), ...issues].join("，"));
   }
   if (preview && !progress.stopped) {
     toast(
@@ -1660,12 +1717,14 @@ $("directCheck").onclick = () => batch(visible(), false, [], false, true);
 $("continueDirect").onclick = () =>
   batch(visible().filter(r => r.status === "pending"), false, [], false, true);
 $("retryIssues").onclick = () => batch(visible().filter(hasIssue), false, [], false, true);
-$("diagnostic").onclick = async () => {
-  const selected = visible().filter(r => r.direct);
+$("diagnostic").onclick = () => diagnostics(false);
+$("diagnosticAll").onclick = () => diagnostics(true);
+async function diagnostics(full) {
+  const selected = rows.filter(r => r.direct && (full || hasIssue(r)));
   if (!selected.length || busy || importing || !window.bookforgeDiagnostics) return;
-  $("diagnostic").disabled = true;
+  $("diagnostic").disabled = $("diagnosticAll").disabled = true;
   try {
-    await window.bookforgeDiagnostics(selected, rows);
+    await window.bookforgeDiagnostics(selected, rows, full);
   } catch {
     toast("排查报告生成失败，可从检验结果导出普通报告");
   } finally {
@@ -1685,11 +1744,28 @@ $("export").onclick = () => {
   );
 };
 $("report").onclick = () => {
-  const report = visible().map((r) => ({
+  const options = [["全部书源", rows], ["仅异常", rows.filter(hasIssue)], ["当前筛选", visible()]];
+  dialog("选择报告范围", "<p>普通报告包含网址和检验详情。对外排查时建议使用脱敏排查报告。</p>" +
+    options.map(([name, items], i) =>
+      '<p><button class="outline" id="scope' + i + '" ' + (items.length ? '' : 'disabled') + '>' +
+      name + " (" + items.length + ")</button></p>").join(""));
+  options.forEach(([,items], i) => $("scope"+i).onclick = () => {
+    $("close").click();
+    exportReport(items);
+  });
+};
+function exportReport(items) {
+  const report = items.map((r) => ({
     书源名: r.input.bookSourceName,
     网址: r.url,
     来源: r.origin,
-    状态: networkOnly(r) ? states.network : r.direct && r.status === "unsupported" ? "直检未完成" : states[rowState(r)],
+    状态: states[rowState(r)],
+    故障分类: r.faults || (r.fault ? [r.fault] : undefined),
+    判定依据: r.branches?.map(b => b.reasonCode).filter(Boolean),
+    连接尝试: r.connectionCount,
+    备用DNS触发: r.dnsUsed,
+    网络记录: r.networkEvents,
+    脚本引擎: engines(r),
     首轮超时记录: r.firstTimeout,
     复测后通过: r.firstTimeout ? ["passed", "fixed"].includes(r.status) : undefined,
     仅规则预检: r.preflight,
@@ -1709,7 +1785,8 @@ $("report").onclick = () => {
     失效分组: r.tags,
     入口结果: r.branches,
     部分通过的入口: passedModes(r).length ? passedModes(r) : undefined,
-    换书后通过: matchesFilter(r, "resampled") || undefined,
+    换书后通过: r.branches?.some(b => b.resampled && b.sampleKind !== "chapter") || undefined,
+    换章后通过: r.branches?.some(b => b.resampled && b.sampleKind === "chapter") || undefined,
     关键词: r.key,
     抽查书名: r.book,
     原因: r.error,
