@@ -249,7 +249,9 @@ public class MobileTest {
     @Test public void receiptIncludesOnlySelectedPendingSources() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
-            eval(activity, "$('verify').click();"
+            eval(activity, "Object.hasOwn=undefined;window.structuredClone=undefined;"
+                + "const sample={items:[1]};window.testCopy=cloneData(sample);sample.items[0]=2;"
+                + "$('verify').click();"
                 + "append(['one','two'].map(name => ({input:{bookSourceName:name,"
                 + "bookSourceUrl:'https://'+name+'.example.org/'}})), '导入');"
                 + "$('lookup').value='one'; $('native').click()");
@@ -261,6 +263,7 @@ public class MobileTest {
                 + "const data=JSON.stringify({format:'bookforge-legado-1',results});"
                 + "await $('deviceReceipt').onchange({target:{files:[new Blob([data])]}});"
                 + "})()");
+            assertEquals("1", eval(activity, "testCopy.items[0]"));
             waitFor(activity, "rows[0].status==='passed' && !document.querySelector('dialog').open");
             assertEquals("true", eval(activity, "rows[1].status==='pending' && !rows[1].deviceAt"));
         }

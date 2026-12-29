@@ -469,6 +469,10 @@ def download(request, end, addresses, *, public_dns=False):
                     raise FetchTimeout("网站连接超时或无法建立连接") from None
                 continue
             except HTTPStatusProblem as exc:
+                # A real HTTP response proves this address connected. A later
+                # entry may use it, but never resend the rejected request.
+                if not proxy:
+                    addresses[p.hostname] = (ip, *(v for v in ordered if v != ip))
                 _event(book, "request", "http", start, code=exc.status, **details)
                 raise
             except Problem as exc:

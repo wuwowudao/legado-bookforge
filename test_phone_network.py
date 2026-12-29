@@ -91,6 +91,22 @@ class CurrentNetworkTest(unittest.TestCase):
         self.assertNotIn(HOST, str(events))
         self.assertNotIn("1.1.1.1", str(events))
 
+    def test_http_response_keeps_recovered_address_for_the_other_entry(self):
+        self.system.return_value = records("1.1.1.1")
+        self.site.side_effect = [
+            fetch.urllib3.exceptions.ConnectTimeoutError(),
+            fetch.HTTPStatusProblem(403),
+            fetch.HTTPStatusProblem(403),
+        ]
+        result = self.check(publicDns=False)
+        self.assertEqual(result["faults"], ["site"])
+        self.assertEqual([c.args[-1] for c in self.site.call_args_list],
+                         ["1.1.1.1", PUBLIC, PUBLIC])
+        self.assertEqual([c.args[2].path for c in self.site.call_args_list],
+                         ["/find", "/find", "/list"])
+        self.phone.assert_called_once()
+        self.primary.assert_not_called()
+
     def test_four_unique_connections_maximum_and_no_implicit_permission(self):
         self.system.return_value = records("1.1.1.1", "1.1.1.1", "8.8.8.8", PUBLIC,
                                            "2606:4700:4700::1111", "8.8.4.4")

@@ -498,11 +498,18 @@ function legacy() {
     return [];
   }
 }
+// Android 12 can ship a WebView older than structuredClone. Tasks and
+// sources are JSON data. Keep a snapshot before the next asynchronous edit.
+function cloneData(data) {
+  return typeof structuredClone === "function"
+    ? structuredClone(data)
+    : JSON.parse(JSON.stringify(data));
+}
 async function saveTask() {
   const task = {
     id: workspace().id || Date.now(),
     mode,
-    rows: structuredClone(rows),
+    rows: cloneData(rows),
     key: $(checking() ? "checkKey" : "key").value,
     options: checking() ? readSettings() : undefined,
     retryTimeout: checking() && $("retryTimeout").checked,
@@ -554,7 +561,7 @@ $("entries").onclick = (e) => {
     !confirm("打开记录将替换当前检验列表，是否继续？")
   )
     return;
-  previous.rows = structuredClone(r.rows);
+  previous.rows = cloneData(r.rows);
   if (!r.mode)
     for (const row of previous.rows) if (row.source) row.status = "made";
   previous.id = r.id;
@@ -650,7 +657,7 @@ function transfer(selected) {
   if (!selected.length) return toast("请先制作书源，或从任务记录打开制作结果");
   append(
     selected.map((r) => ({
-      input: structuredClone(outputSource(r)),
+      input: cloneData(outputSource(r)),
       keyword: r.key,
     })),
     "制作",
@@ -1308,7 +1315,8 @@ $("native").onclick = () => {
       for (const item of payload.results) {
         if (
           !item ||
-          !Object.hasOwn(map, item.status) ||
+          typeof item.status !== "string" ||
+          !Object.prototype.hasOwnProperty.call(map, item.status) ||
           typeof item.detail !== "string" ||
           !Number.isSafeInteger(item.checkedAt) ||
           item.checkedAt <= 0 ||
