@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.6.1">正式版 v0.6.1</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.1/legado-bookforge-0.6.1.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.1/legado-bookforge-0.6.1.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.6.2">正式版 v0.6.2</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.2/legado-bookforge-0.6.2.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.6.2/legado-bookforge-0.6.2.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
