@@ -369,9 +369,11 @@ final class NativeCheck extends LinearLayout {
             String name = e.optString("provider", e.optString("family"));
             if ("system".equals(name)) name = "系统解析";
             if ("phone".equals(name)) name = "手机重查";
+            if ("request".equals(e.optString("kind")) && e.has("provider"))
+                name += " · " + e.optString("family") + " · 第" + e.optInt("attempt") + "次";
             String state;
             switch (e.optString("result")) {
-                case "ok": state = "成功"; break;
+                case "ok": state = "dns".equals(e.optString("kind")) ? "解析成功" : "已收到响应"; break;
                 case "off": state = "未开启"; break;
                 case "proxy": state = "使用代理，未查询"; break;
                 case "redirect": state = "重定向"; break;

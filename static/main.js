@@ -995,10 +995,11 @@ function engines(r) {
 }
 function eventLine(e) {
   const source = {system:"系统 DNS", phone:"手机网络刷新"}[e.provider] || e.provider;
-  const status = {ok:"成功", off:"已关闭", proxy:"代理接管", timeout:"超时", no_answer:"未取得结果",
+  const status = {ok:e.kind === "dns" ? "解析成功" : "已收到响应", off:"已关闭", proxy:"代理接管", timeout:"超时", no_answer:"未取得结果",
     nonpublic:"无公网地址", mixed:"混合地址", connect_failed:"连接失败", http:"HTTP " + e.code,
     tls:"证书或握手异常", read_timeout:"读取超时", redirect:"重定向", request_error:"请求异常"};
-  return [e.mode, e.stage !== e.mode && e.stage, source || [e.method, e.family, "第"+e.attempt+"次"].join(" "),
+  return [e.mode, e.stage !== e.mode && e.stage, source,
+    e.kind === "request" && [e.method, e.family, "第"+e.attempt+"次"].join(" "),
     status[e.result] || "未知", e.count > 0 && e.count+" 个公网地址", e.ms+" ms"].filter(Boolean).join(" · ");
 }
 function networkDetails(r) {

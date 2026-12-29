@@ -203,6 +203,7 @@ class AddressBook(dict):
         self.recovery = []
         self.events = []
         self.consulted = set()
+        self.origins = {}
         self.stage = ""
         self.mode = ""
 
@@ -283,7 +284,7 @@ def _lookup(host, label, query, end, book):
     return ips
 
 
-def _recover(host, phone_end, backup_end, book, tried=()):
+def _recover(host, phone_end, backup_end, book, seen=()):
     if not _dns_name(host):
         return
     phone = phone_end is not None
@@ -296,11 +297,11 @@ def _recover(host, phone_end, backup_end, book, tried=()):
         if time.monotonic() >= end or (book is not None and (host, label) in book.consulted):
             continue
         result = _lookup(host, label, query, end, book)
-        fresh = tuple(ip for ip in result if ip not in tried)
+        fresh = tuple(ip for ip in result if ip not in seen)
         if fresh:
             if book is not None:
-                book.recovery.append("手机网络重新解析成功" if label == "phone"
-                                     else f"备用 DNS {label} 复查成功")
+                for ip in fresh:
+                    book.origins[host, ip] = label
             yield fresh
 
 
@@ -404,6 +405,28 @@ class Request:
         return "GET" if self.body is None else "POST"
 
 
+def _routes(host, end, public_dns, book, candidates):
+    """Give new DNS answers a turn before exhausting one large address list."""
+    def batches():
+        yield tuple(candidates)
+        yield from _recover(host, end if _android() else None,
+                            end if public_dns else None, book, candidates)
+
+    deferred = []
+    for index, batch in enumerate(batches()):
+        ordered = list(batch)
+        alternate = next((v for v in ordered if (":" in v) != (":" in ordered[0])), None)
+        if alternate:
+            ordered.insert(1, ordered.pop(ordered.index(alternate)))
+        # Even a deferred IP is known. Repeating it from a different resolver
+        # must not count as a new route or change its recorded origin.
+        candidates.update(dict.fromkeys(ordered))
+        count = 2 if index == 0 else 1
+        yield from ordered[:count]
+        deferred.extend(ordered[count:])
+    yield from deferred
+
+
 def download(request, end, addresses, *, public_dns=False):
     url = request.url
     p = urlsplit(url)
@@ -437,53 +460,47 @@ def download(request, end, addresses, *, public_dns=False):
     # Only a failed TCP connect before a GET can be retried. Never replay a POST,
     # a TLS error, a response, a read timeout or a request through a forward proxy.
     retry = not proxy and request.method == "GET"
-    tried = set()
     initial = resolved if isinstance(resolved, tuple) else (resolved,)
-
-    def batches():
-        yield initial
-        if retry:
-            yield from _recover(p.hostname, end if _android() else None,
-                                end if public_dns else None, book, tried)
-
-    for batch in batches():
-        ordered = list(dict.fromkeys(batch))
-        if retry:
-            alternate = next((v for v in ordered if (":" in v) != (":" in ordered[0])), None)
-            if alternate:
-                ordered.insert(1, ordered.pop(ordered.index(alternate)))
-        for ip in ordered:
-            if ip in tried:
-                continue
-            start = time.monotonic()
-            if start >= end:
-                raise FetchTimeout("已达到单站时间上限")
-            tried.add(ip)
-            details = {"family": "proxy" if proxy else "IPv6" if ":" in ip else "IPv4",
-                       "attempt": len(tried), "method": request.method}
-            try:
-                response = _download_at(request, end, p, proxy, ip)
-            except urllib3.exceptions.ConnectTimeoutError:
-                _event(book, "request", "connect_failed", start, **details)
-                if not retry or len(tried) >= 4:
-                    raise FetchTimeout("网站连接超时或无法建立连接") from None
-                continue
-            except HTTPStatusProblem as exc:
-                # A real HTTP response proves this address connected. A later
-                # entry may use it, but never resend the rejected request.
-                if not proxy:
-                    addresses[p.hostname] = (ip, *(v for v in ordered if v != ip))
-                _event(book, "request", "http", start, code=exc.status, **details)
-                raise
-            except Problem as exc:
-                reason = "read_timeout" if isinstance(exc, FetchTimeout) else (
-                    "tls" if "证书" in str(exc) else "request_error")
-                _event(book, "request", reason, start, **details)
-                raise
-            _event(book, "request", "redirect" if response[1] is None else "ok", start, **details)
+    candidates = dict.fromkeys(initial)
+    routes = _routes(p.hostname, end, public_dns, book, candidates) if retry else initial[:1]
+    for attempt, ip in enumerate(routes, 1):
+        start = time.monotonic()
+        if start >= end:
+            raise FetchTimeout("已达到单站时间上限")
+        details = {"family": "proxy" if proxy else "IPv6" if ":" in ip else "IPv4",
+                   "attempt": attempt, "method": request.method}
+        if book is not None and not proxy:
+            details["provider"] = book.origins.get((p.hostname, ip), "system")
+        try:
+            response = _download_at(request, end, p, proxy, ip)
+        except urllib3.exceptions.ConnectTimeoutError:
+            _event(book, "request", "connect_failed", start, **details)
+            if not retry or attempt >= 4:
+                raise FetchTimeout("网站连接超时或无法建立连接") from None
+            continue
+        except HTTPStatusProblem as exc:
+            # A real HTTP response proves this address connected. A later
+            # entry may use it, but never resend the rejected request.
             if not proxy:
-                addresses[p.hostname] = (ip, *(v for v in ordered if v != ip))
-            return response
+                addresses[p.hostname] = (ip, *(v for v in candidates if v != ip))
+            _event(book, "request", "http", start, code=exc.status, **details)
+            raise
+        except Problem as exc:
+            reason = "read_timeout" if isinstance(exc, FetchTimeout) else (
+                "tls" if "证书" in str(exc) else "request_error")
+            _event(book, "request", reason, start, **details)
+            raise
+        _event(book, "request", "redirect" if response[1] is None else "ok", start, **details)
+        if not proxy:
+            addresses[p.hostname] = (ip, *(v for v in candidates if v != ip))
+        if book is not None and response[1] is not None:
+            label = book.origins.get((p.hostname, ip))
+            if label:
+                message = ("手机网络重新解析成功" if label == "phone"
+                           else f"备用 DNS {label} 复查成功")
+                if message not in book.recovery:
+                    book.recovery.append(message)
+        return response
     raise FetchTimeout("可用公网地址均无法建立连接")
 
 

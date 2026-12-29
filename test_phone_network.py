@@ -91,6 +91,89 @@ class CurrentNetworkTest(unittest.TestCase):
         self.assertNotIn(HOST, str(events))
         self.assertNotIn("1.1.1.1", str(events))
 
+    def serve_after_connect_errors(self, request, end, parsed, proxy, ip):
+        if ip != PUBLIC:
+            raise fetch.urllib3.exceptions.ConnectTimeoutError()
+        return self.serve(request, end, parsed, proxy, ip)
+
+    def test_many_system_addresses_still_allow_phone_refresh(self):
+        self.system.return_value = records("1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9")
+        self.site.side_effect = self.serve_after_connect_errors
+        result = self.check()
+        self.assertEqual(result["completedSteps"], 8)
+        self.phone.assert_called_once()
+        self.primary.assert_not_called()
+        self.external.assert_not_called()
+        self.assertEqual(result["dnsRecovery"], ["手机网络重新解析成功"])
+        self.assertEqual(result["networkEvents"][-1]["provider"], "phone")
+
+    def test_long_and_repeated_answers_leave_room_for_second_provider(self):
+        system = ("1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9")
+        self.system.return_value = records(*system)
+        self.phone.return_value = system
+        self.primary.return_value = (*system, "1.0.0.1", "9.9.9.10", "127.0.0.1")
+        self.external.return_value = (PUBLIC,)
+        self.site.side_effect = self.serve_after_connect_errors
+        result = self.check(publicDns=True)
+        self.assertEqual(result["completedSteps"], 8)
+        self.assertEqual([c.args[-1] for c in self.site.call_args_list[:4]],
+                         ["1.1.1.1", "8.8.8.8", "1.0.0.1", PUBLIC])
+        self.assertEqual(result["dnsRecovery"], ["备用 DNS 223.5.5.5 复查成功"])
+        self.assertEqual([e["provider"] for e in result["networkEvents"] if e["kind"] == "request"][:4],
+                         ["system", "system", "119.29.29.29", "223.5.5.5"])
+        self.phone.assert_called_once()
+        self.primary.assert_called_once()
+        self.external.assert_called_once()
+
+    def test_deferred_address_can_work_after_empty_lookups(self):
+        self.system.return_value = records("1.1.1.1", "9.9.9.9", PUBLIC)
+        self.phone.return_value = ()
+        self.site.side_effect = self.serve_after_connect_errors
+        result = self.check(publicDns=True)
+        self.assertEqual(result["status"], "passed")
+        self.assertNotIn("dnsRecovery", result)
+        self.assertEqual(result["networkEvents"][-1]["provider"], "system")
+        self.assertEqual(self.external.call_count, 1)
+
+    def test_returning_an_address_alone_is_not_recovery(self):
+        self.system.return_value = records("1.1.1.1")
+        self.phone.return_value = ("8.8.8.8",)
+        self.primary.return_value = ("8.8.4.4",)
+        self.external.return_value = ("9.9.9.9",)
+        self.site.side_effect = fetch.urllib3.exceptions.ConnectTimeoutError()
+        result = self.check(publicDns=True)
+        self.assertEqual(result["fault"], "network")
+        self.assertTrue(result["dnsUsed"])
+        self.assertEqual(result["connectionCount"], 4)
+        self.assertNotIn("dnsRecovery", result)
+        self.assertFalse(result["repairable"])
+
+    def test_recovery_cannot_extend_the_deadline(self):
+        self.system.return_value = records("1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9")
+        self.site.side_effect = fetch.urllib3.exceptions.ConnectTimeoutError()
+        with patch("fetch.time.monotonic", return_value=1) as clock:
+            def refresh(*args):
+                clock.return_value = 10
+                return (PUBLIC,)
+
+            self.phone.side_effect = refresh
+            with self.assertRaises(fetch.FetchTimeout):
+                fetch.download(Request(HOME), 10, fetch.AddressBook(), public_dns=True)
+        self.assertEqual(self.site.call_count, 2)
+        self.phone.assert_called_once()
+        self.primary.assert_not_called()
+        self.external.assert_not_called()
+
+    def test_no_success_banner_when_fallback_only_gets_http_error(self):
+        self.phone.return_value = ()
+        self.primary.return_value = (PUBLIC,)
+        self.site.side_effect = fetch.HTTPStatusProblem(403)
+        result = self.check(publicDns=True)
+        self.assertEqual(result["fault"], "site")
+        self.assertNotIn("dnsRecovery", result)
+        self.assertEqual(result["networkEvents"][-1]["provider"], "119.29.29.29")
+        self.external.assert_not_called()
+
     def test_http_response_keeps_recovered_address_for_the_other_entry(self):
         self.system.return_value = records("1.1.1.1")
         self.site.side_effect = [

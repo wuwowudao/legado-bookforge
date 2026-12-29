@@ -203,3 +203,33 @@ with patch("fetch._android", return_value=True), \
         patch("fetch._phone_primary_dns", side_effect=AssertionError), \
         patch("fetch._query_public_dns", side_effect=AssertionError):
     assert [e["result"] for e in run("network", publicDns=False)["events"]] == ["ok", "no_answer", "off", "off"]
+
+# A long, stale answer used to consume every TCP attempt before either backup
+# could run. Exercise both Android adapters with no sockets or live book data.
+from urllib3.exceptions import ConnectTimeoutError
+
+stale = ("1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9")
+
+def stale_fixture(request, end, parsed, proxy, ip):
+    if ip != "93.184.216.34":
+        raise ConnectTimeoutError()
+    return pinned_fixture(request, end, parsed, proxy, ip)
+
+with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch._android", return_value=True), \
+        patch("fetch._system_ips", return_value=stale), \
+        patch("fetch._phone_addresses", return_value=stale), \
+        patch("fetch._phone_primary_dns", return_value=("1.0.0.1", "9.9.9.10")), \
+        patch("fetch._query_public_dns", return_value=("93.184.216.34",)) as secondary, \
+        patch("fetch._download_at", side_effect=stale_fixture):
+    normal = run("check", source=two, options={"independent": True, "publicDns": True})
+    native = json.loads(native_direct(json.dumps(two), "", True))
+    for record in (normal, native):
+        assert record["status"] == "passed" and len(record["steps"]) == 8
+        assert record["dnsRecovery"] == ["备用 DNS 223.5.5.5 复查成功"]
+        attempts = [e for e in record["networkEvents"] if e["kind"] == "request"]
+        assert [e["provider"] for e in attempts[:4]] == ["system", "system", "119.29.29.29", "223.5.5.5"]
+        assert all(e["provider"] == "223.5.5.5" for e in attempts[3:])
+    secondary.return_value = ()
+    blocked = json.loads(native_direct(json.dumps(two), "", True))
+    assert blocked["fault"] == "network" and not blocked["dnsRecovery"]
