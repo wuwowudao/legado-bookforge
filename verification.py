@@ -183,6 +183,31 @@ def search_keyword(source, key):
     return key.strip() or "我的"
 
 
+def source_base(source, entry):
+    raw = string(source, "bookSourceUrl", True)
+    try:
+        return clean(raw)
+    except Problem:
+        # Legado also accepts symbolic source IDs. Only derive a base from
+        # an explicit, unambiguous public HTTP(S) entry, never a relative URL.
+        try:
+            ident = urlsplit(raw)
+            has_port = ident.port is not None
+        except ValueError:
+            raise Problem("书源网址或端口无效") from None
+        if ident.username is not None or has_port or (
+                ident.hostname and "." in ident.hostname):
+            raise
+        match = re.match(r"""(https?://[^/?#,'"\s{}]+)(?:[/?#]|$)""", entry, re.I)
+        if not match and entry.startswith("@js:"):
+            match = re.search(r"""['"](https?://[^/?#,'"\s{}]+)/*['"]\s*;?\s*$""", entry, re.I)
+        if not match:
+            raise
+        base = clean(match[1] + "/")
+        feature("从入口识别站点")
+        return base
+
+
 def prepare(source, key, mode):
     if source.get("jsSource") or str(source.get("mainJs") or "").strip():
         raise Unsupported("暂不执行脚本书源")
@@ -201,7 +226,8 @@ def prepare(source, key, mode):
             else "ruleSearch"
         )
         key = ""
-    current.get().base = clean(string(source, "bookSourceUrl", True))
+    current.get().base = source_base(source, url)
+    current.get().env["baseUrl"] = current.get().base
     if len(key) > 250:
         raise Problem("请使用不超过 250 字的关键词")
     return group, make_request(url, mode, declared=mode == "搜索"), key
@@ -291,7 +317,8 @@ def compile_rules(source, listing, ctx, opts):
                 elif re.fullmatch(r"(?:text|class|id)\.[^@#\s]+", raw):
                     raw += "@href"
             if k == "name" and re.fullmatch(r"(?:class\.|\.)[\w-]+", raw):
-                raw += "@text"
+                if not (raw.startswith(".") and re.search(r"\[\*\]|^\$", str(rule.get("bookList", "")))):
+                    raw += "@text"
             if k in LINK_FIELDS:
                 raw = strip_link_options(raw)
             if k in ("nextTocUrl", "nextContentUrl"):
@@ -322,7 +349,9 @@ def compile_rules(source, listing, ctx, opts):
                 parsed["formatJs"] = fmt
         if stage == 3:
             web_js = string(rule, "webJs")
-            if web_js:
+            if web_js and not (opts["independent"] and re.search(
+                    r"source\.(?:getContentRule\(\)|ruleContent)", string(rule, "content")
+            )):
                 parsed["webJs"] = web_js
         if stage == 3 and "content" in parsed and rule.get("replaceRegex"):
             exp = string(rule, "replaceRegex")
@@ -716,6 +745,11 @@ def execute(source, key, read, ctx, opts):
     kind = book_kind(source)
     scope = current.get()
     scope.env["bookSourceType"] = kind
+    content_rule = source.get("ruleContent")
+    if isinstance(content_rule, dict):
+        web_js = content_rule.get("webJs")
+        if isinstance(web_js, str) and len(web_js) <= 24000:
+            scope.env["contentWebJs"] = web_js
     if scope.independent:
         scope.env["bookSourceName"] = string(source, "bookSourceName")[:200]
         # Only a local check may include explicit helpers stored in the source.
@@ -907,6 +941,10 @@ def diagnose(exc, error):
         return "network", "tls"
     if "网络连接" in error or "域名解析" in error:
         return "network", "connection"
+    if "脚本接口返回非文本" in error or "响应不是 HTML" in error:
+        return "site", "response_type"
+    if "系统代理" in error or "WebView 页面加载失败" in error:
+        return "network", "connection"
     if isinstance(exc, WebViewUnavailable) or "WebView" in error:
         return "engine", "webview"
     if isinstance(exc, (Unsupported, RecursionError)) or re.search("脚本|解析器|上限|超过 [0-9]+ MB|仅支持", error):
@@ -991,6 +1029,28 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
         )
     finally:
         current.reset(token)
+    # A search with no results does not prove the parser failed. A single
+    # alternate public GET is safe only when the user did not choose a term.
+    if (session.independent and mode == "搜索" and not key.strip()
+            and not (skip_book or skip_chapter) and ctx.get("stage") == 0
+            and ctx.get("error") == "书籍列表为空" and not session.js_count
+            and ctx.get("method") == "GET" and not ctx.get("hasPost")
+            and "{{key}}" in string(source, "searchUrl")):
+        alt = "三国" if ctx["key"] != "三国" else "西游"
+        retry_source = dict(source)
+        retry_source["ruleSearch"] = {**section(source, "ruleSearch"), "checkKeyWord": alt}
+        other = branch(retry_source, alt, read, mode, opts, False, changes, patch)
+        first = {"stage": "搜索", "reasonCode": "empty_search"}
+        if other["status"] == "passed":
+            other.update(firstSample=first, sampleKind="keyword", resampled=True)
+            other["steps"][0]["note"] += " · 换关键词后通过"
+            return other
+        if other.get("fault") in ("site", "network", "auth", "engine"):
+            other["firstSample"] = first
+            return other
+        ctx["secondSample"] = {"stage": "搜索", "reasonCode": other.get("reasonCode")}
+        ctx["error"] = "换关键词后仍未取得可验证的书籍，无法确认列表规则"
+        ctx["steps"][-1]["error"] = ctx["error"]
     # At most one distinct successful sample. Reuse cached GET documents and the
     # original deadline. Never replay POSTs, script calls, or interactive requests.
     if (session.independent and not (skip_book or skip_chapter)

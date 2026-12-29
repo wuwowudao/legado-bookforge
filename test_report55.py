@@ -1,0 +1,168 @@
+"""Public synthetic cases. The original rules and reports stay off-repository."""
+import os
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import urllib3
+from bs4 import BeautifulSoup
+
+import fetch
+from expressions import evaluate, parse
+from fetch import Problem, Reader, Request
+from requests_legacy import make_request
+from rule_context import Session, Unsupported, calculate, current, _script_fetch
+from test_engine import HOME, LIST, DETAIL
+from test_phone import response
+from verification import verify
+
+
+class DirectRegression(unittest.TestCase):
+    def setUp(self):
+        for cm in (patch.dict(os.environ, dict.fromkeys(
+                ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"), "")),
+                patch("fetch._system_ips", return_value=("93.184.216.34",))):
+            cm.start()
+            self.addCleanup(cm.stop)
+        self.ctx = Session(HOME, "春天", False, reader=Reader(), independent=True, mode="搜索")
+        token = current.set(self.ctx)
+        self.addCleanup(current.reset, token)
+        self.source = {
+            "bookSourceUrl": HOME, "searchUrl": "/find",
+            "ruleSearch": {"bookList": ".book-list a", "name": "text", "bookUrl": "href"},
+            "ruleBookInfo": {"name": "h1@text"},
+            "ruleToc": {"chapterList": ".chapters a", "chapterName": "text", "chapterUrl": "href"},
+            "ruleContent": {"content": "#content@text"},
+        }
+
+    def test_mobile_proxy_selects_for_origin_and_never_falls_back(self):
+        import sys
+        from unittest.mock import Mock
+        java = Mock()
+        select = java.jclass.return_value.proxyFor
+        java.jclass.return_value.lookup.return_value = ["93.184.216.34"]
+        select.return_value = "http://127.0.0.1:8080"
+        with patch.dict(sys.modules, {"java": java}), patch("fetch._android", return_value=True), \
+                patch("fetch.urllib3.ProxyManager") as manager:
+            manager.return_value.request.side_effect = urllib3.exceptions.ProxyError("error", ValueError())
+            with self.assertRaisesRegex(Problem, "系统代理"):
+                Reader()(HOME + "find?q=private")
+            manager.assert_called_once_with(select.return_value)
+            select.assert_called_once_with("https", "books.example.org", -1)
+            self.assertEqual(fetch.network_test()["route"], "proxy")
+            select.return_value = "unsupported"
+            self.assertEqual(fetch.network_test()["route"], "unavailable")
+            with self.assertRaisesRegex(Problem, "系统代理"):
+                Reader()(HOME)
+
+    def test_virtual_dns_consent_and_https_tunnel(self):
+        with patch("fetch._phone_proxy", return_value="http://127.0.0.1:8080"), \
+                patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
+                patch("fetch._system_ips", return_value=("198.18.1.22",)), \
+                patch("fetch._phone_addresses", return_value=("198.18.1.22",)), \
+                patch("fetch._phone_primary_dns", return_value=("93.184.216.34",)) as backup, \
+                patch("fetch.urllib3.ProxyManager") as manager:
+            reader = Reader()
+            with self.assertRaisesRegex(fetch.PublicAddressUnavailable, "fake-ip"):
+                reader(HOME)
+            manager.assert_not_called()
+            backup.assert_not_called()
+            reader.public_dns = True
+            manager.return_value.request.return_value = response("<div>春天</div>")
+            self.assertEqual(reader(HOME)[1].text, "春天")
+            self.assertEqual(manager.call_args.kwargs["assert_hostname"], urlsplit(HOME).hostname)
+            self.assertEqual(manager.call_args.kwargs["server_hostname"], urlsplit(HOME).hostname)
+            call = manager.return_value.request.call_args
+            self.assertEqual(call.args[1], "https://93.184.216.34:443/")
+            self.assertEqual(call.kwargs["headers"]["Host"], urlsplit(HOME).netloc)
+            self.assertEqual(reader.addresses.events[-1]["family"], "proxy")
+
+    def test_mobile_public_ports_and_site_id(self):
+        with self.assertRaises(Problem):
+            fetch.clean("https://books.example.org:5006/")
+        with patch("fetch._android", return_value=True):
+            for port in (5006, 7987):
+                self.assertIn(str(port), fetch.clean(f"https://books.example.org:{port}/"))
+            with self.assertRaises(Problem):
+                fetch.clean("https://books.example.org:9999/")
+        self.source.update(bookSourceUrl="本地编号", searchUrl=HOME + "find",
+                           ruleSearch={"bookList": "data.rows[*]", "name": ".title## 后缀",
+                                       "bookUrl": HOME + "novel/{{$..id##.*_}}"})
+        result = verify(self.source, options={"independent": True, "info": False,
+                        "category": False, "content": False},
+                        reader=lambda url: (HOME, {"data": {"rows": [{"title": "春天 后缀", "id": "a_1"}]}}))
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual(result["book"], "春天")
+
+    def test_script_only_text_attachment_charset_and_binary_fallback(self):
+        with patch("fetch.urllib3.HTTPSConnectionPool") as conn:
+            txt = response("", "application/octet-stream; charset=gbk")
+            txt.stream.return_value = ["春天\n下一段".encode("gb18030")]
+            conn.return_value.request.return_value = txt
+            with self.assertRaisesRegex(Problem, "HTML"):
+                self.ctx.reader(HOME)
+            self.assertEqual(calculate("java.ajax(baseUrl)"), "春天\n下一段")
+            conn.return_value.request.return_value = response("", "image/png")
+            self.assertEqual(calculate('try {java.ajax(baseUrl+"img")} catch(e) {"备用段落"}'), "备用段落")
+            self.assertEqual(conn.return_value.request.call_count, 3)
+        for data in (b"%PDF-1.1", b"\x89PNG", b"a\x00b"):
+            with self.assertRaises(Problem):
+                fetch.decode_script_text(data, "application/octet-stream")
+
+    def test_content_rule_and_same_origin_render(self):
+        self.ctx.env["contentWebJs"] = "document.body.innerText"
+        with patch("fetch.web_view", return_value="<p>春天</p>") as render:
+            self.assertIn("春天", calculate("java.webView(null,baseUrl,source.getContentRule().getWebJs())"))
+            self.assertEqual(render.call_args.args[1], "document.body.innerText")
+            with self.assertRaises(Unsupported):
+                calculate("java.webView(null,'https://other.example.org/',source.ruleContent.webJs)")
+            render.assert_called_once()
+
+    def test_literal_regexp_headers_and_cached_script_page(self):
+        self.ctx.source_headers = {"User-Agent": "SampleReader"}
+        req = Request(HOME, headers=(("User-Agent", "SampleReader"),))
+        self.ctx.reader.cache[req] = (HOME, "<div>正文</div>")
+        self.assertIn("正文", calculate("java.ajax(baseUrl)"))
+        self.assertEqual(self.ctx.reader.count, 0)
+        self.ctx.env["chapter"]["title"] = "第一章"
+        doc = BeautifulSoup('<div id="content"><p>第一章</p><p>正文在这里</p></div>', "html.parser")
+        node = parse("#content@html##{{chapter.title}}.*", True)
+        self.assertIn("正文在这里", evaluate(doc, node)[0])
+
+    def test_jsoup_siblings_own_text_and_remove(self):
+        self.assertEqual(calculate("""var d=org.jsoup.Jsoup.parse(result);
+            d.select("div[style~=(?i)red]").remove();
+            d.select("section:has(>p:matchesOwn(春|水)+p:matchesOwn(夏))").first().text()
+        """, '<div style="RED">广告</div><section><p>春</p><p>夏</p></section>').replace(" ", ""), "春夏")
+        self.assertEqual(calculate("org.jsoup.Jsoup.parse(result).select('a:eq(0)').text()",
+                                   "<div><a>甲</a><a>乙</a></div>"), "甲")
+
+    def test_alternate_search_get_does_not_replay_post(self):
+        self.source["searchUrl"] = "/find?q={{key}}"
+        paths = []
+        def page(req):
+            url = req.url if isinstance(req, Request) else req
+            paths.append(url)
+            if "find" in url:
+                return url, LIST if len(paths) > 1 else "<p>空</p>"
+            return url, DETAIL if url.endswith("/1") else '<p id="content">春天</p>'
+        result = verify(self.source, reader=page, options={"independent": True})
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual(result["branches"][0]["sampleKind"], "keyword")
+        self.assertNotEqual(paths[0], paths[1])
+        paths.clear()
+        self.source["searchUrl"] = '/find,{"method":"POST","body":"q={{key}}"}'
+        result = verify(self.source, reader=page, options={"independent": True})
+        self.assertNotEqual(result["status"], "passed")
+        self.assertEqual(len(paths), 1)
+
+    def test_search_form_only_after_observed_home_redirect(self):
+        target = "https://new.example.org/"
+        raw = target + 'search,{"method":"POST","body":"searchkey={{key}}"}'
+        with self.assertRaises(Unsupported):
+            make_request(raw, "搜索")
+        self.ctx.reader = lambda req: (target, "<p>首页</p>")
+        _script_fetch(HOME, None, self.ctx, metadata=True)
+        self.assertEqual(make_request(raw, "搜索").method, "POST")
+        with self.assertRaises(Unsupported):
+            make_request(raw.replace("searchkey=", "extra=1&searchkey="), "搜索")

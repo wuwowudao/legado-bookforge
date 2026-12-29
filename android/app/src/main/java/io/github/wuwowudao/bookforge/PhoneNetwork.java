@@ -15,6 +15,26 @@ import java.util.concurrent.TimeoutException;
 public final class PhoneNetwork {
     private PhoneNetwork() {}
 
+    // Respect the active Android proxy and its exclusion list. Do not hand
+    // a PAC script book titles, search parameters, headers or credentials.
+    public static String proxyFor(String scheme, String host, int port) {
+        try {
+            java.net.ProxySelector selector = java.net.ProxySelector.getDefault();
+            if (selector == null) return "";
+            java.net.URI uri = new java.net.URI(scheme, null, host, port, "/", null, null);
+            for (java.net.Proxy route : selector.select(uri)) {
+                if (route.type() == java.net.Proxy.Type.DIRECT) return "";
+                if (route.type() != java.net.Proxy.Type.HTTP) return "unsupported";
+                java.net.InetSocketAddress addr = (java.net.InetSocketAddress) route.address();
+                return new java.net.URI("http", null, addr.getHostString(), addr.getPort(),
+                        null, null, null).toASCIIString();
+            }
+        } catch (Exception ignored) {
+            // Never retry outside a configured proxy.
+        }
+        return "unavailable";
+    }
+
     public static String[] lookup(String host, int timeoutMs) {
         if (timeoutMs <= 0) return new String[0];
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

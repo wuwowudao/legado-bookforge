@@ -49,6 +49,7 @@ class Session:
     selectors: tuple = ()
     reader: object = None
     mode: str = ""
+    entry_redirect: str = ""
 
     def __post_init__(self):
         self.env.update(
@@ -127,6 +128,10 @@ def adapt_script(script):
 
         def limited_import(m):
             packages = {s.strip() for s in m[1].split(",")}
+            # A wildcard import sometimes includes java.io without using it.
+            # Expose only value adapters. No Java or file classes are bound.
+            if len(packages) > 1 and not re.search(r"\b(?:File|FileReader|FileWriter|\w*Stream)\b", script):
+                packages.discard("Packages.java.io")
             return "var javaImport=__bfLegacy;" if packages <= _PACKAGES else m[0]
 
         script = _IMPORT.sub(limited_import, script)
@@ -280,6 +285,8 @@ def check_script(script, *, library=False):
             "getVariable",
             "setVariable",
             "bookSourceUrl",
+            "ruleContent",
+            "getContentRule",
         },
     }
     # A lookup by (url, name) only sees the empty per-run cookie jar.
@@ -337,6 +344,95 @@ def _run_worker(job):
     return json.loads(proc.stdout)
 
 
+def _jsoup_nodes(soup, css, limit):
+    """Translate bounded Jsoup filters to temporary, local selector attributes."""
+    if len(css) > 2500 or css.count(":has(") > 20:
+        raise Unsupported("脚本选择器过长")
+
+    def sibling(match):
+        op, index = match[1], int(match[2])
+        if op == "eq":
+            return f":nth-child({index + 1})"
+        if op == "lt":
+            return f":nth-child(-n+{index})" if index else ":not(*)"
+        return f":nth-child(n+{index + 2})"
+
+    css = re.sub(r":(eq|lt|gt)\(\s*(\d{1,5})\s*\)", sibling, css)
+    if ":matches" not in css and "~=" not in css:
+        return soup.select(css, limit=limit)
+    import regex
+
+    # Translate only a small regular-expression subset, never unbounded
+    # selectors or arbitrary replacements supplied by a web page.
+    predicates = {}
+    prefix = "data-bf-" + secrets.token_hex(6)
+    def mark(match):
+        kind = match[1] or match[3]
+        pattern = match[2] or match[4]
+        key = kind, pattern
+        if key not in predicates:
+            if len(predicates) >= 16 or len(pattern) > 260 or re.search(r"\{[^}]*\d{4}|\(\?R", pattern):
+                raise Unsupported("选择器模式过大")
+            predicates[key] = (prefix + str(len(predicates)), regex.compile(pattern))
+        return "[" + predicates[key][0] + "]"
+
+    # Text predicates with one level of grouping and unquoted attribute
+    # regexes containing character classes. Preserve quoted CSS token matches.
+    css = re.sub(
+        r":(matchesOwn|matches)\(((?:[^()]|\([^()]*\))+)\)"
+        r"|\[([\w-]+)~=(?![\x22\x27])((?:[^\[\]]|\[[^\]]*\])+)\]", mark, css
+    )
+    # Jsoup permits adjacent siblings within :has(). Soup Sieve accepts
+    # that form inside :is(), which matches the same right-hand sibling.
+    def adjacent(m):
+        content = m[1]
+        if "+" not in content or content.startswith(("+", "~")):
+            return m[0]
+        direct = ">" if content.startswith(">") else ""
+        return ":has(" + direct + ":is(" + content[len(direct):] + "))"
+    css = re.sub(r":has\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))+)\)", adjacent, css)
+    if not predicates:
+        return soup.select(css, limit=limit)
+    tags = soup.find_all(True, limit=6001)
+    if len(tags) > 6000:
+        raise Unsupported("脚本选择器元素过多")
+    touched = []
+    deadline = time.monotonic() + 1.5
+    try:
+        for el in tags:
+            if time.monotonic() > deadline:
+                raise Unsupported("脚本选择器超时")
+            for (kind, _), (attr, pattern) in predicates.items():
+                if kind == "matchesOwn":
+                    text = " ".join(el.find_all(string=True, recursive=False))
+                elif kind == "matches":
+                    text = el.get_text(" ", strip=True)
+                elif el.has_attr(kind):
+                    value = el.get(kind)
+                    text = " ".join(value) if isinstance(value, list) else str(value)
+                else:
+                    continue
+                if pattern.search(text[:8192], timeout=0.008):
+                    el[attr] = ""
+                    touched.append((el, attr))
+        # Evaluate inner :has predicates first on this same document. Current
+        # Soup Sieve releases reject nested :has() even inside :not().
+        def inner(match):
+            attr = prefix + "inner" + str(match.start())
+            for tag in soup.select(match[0]):
+                tag[attr] = ""
+                touched.append((tag, attr))
+            return "[" + attr + "]"
+        if css.count(":has(") > 1:
+            css = re.sub(r":has\(>?[\w*]+\)", inner, css)
+            css = re.sub(r":has\(>p:only-child\[[\w-]+\]:not\(\[[\w-]+\]\)\)", inner, css)
+            css = re.sub(r":has\((>\[[\w-]+\]\+\[[\w-]+\])\)", adjacent, css)
+        return soup.select(css, limit=limit)
+    finally:
+        for el, attr in touched:
+            el.attrs.pop(attr, None)
+
+
 def _script_select(html, css):
     """脚本里的 Jsoup 选择：交给 bs4，只回传文本和属性。"""
     from bs4 import BeautifulSoup
@@ -348,10 +444,14 @@ def _script_select(html, css):
         attr = re.fullmatch(r"\[([a-zA-Z_][\w-]*)=([0-9]{1,30})\]", css)
         if attr:
             css = f'[{attr[1]}="{attr[2]}"]'
-        nodes = soup.select(css, limit=40)
+        nodes = _jsoup_nodes(soup, css, 40)
     except Exception:
         raise Unsupported("脚本里的选择器无法执行") from None
     entries = element_data(nodes)
+    ordered = {id(el): i for i, el in enumerate(nodes)}
+    for i, (el, entry) in enumerate(zip(nodes, entries)):
+        entry["order"] = i
+        entry["ancestors"] = [ordered[id(t)] for t in el.parents if id(t) in ordered]
     scope = current.get()
     if scope and len(nodes) > 1 and scope.selectors:
         # A repeated scan of each result row would otherwise replay the entire
@@ -451,7 +551,11 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
             raise Unsupported("脚本请求不能嵌套动态规则")
         request = make_request(url, ctx.mode)
         if isinstance(request, Request) and request.web_view:
-            raise Unsupported("脚本请求不能嵌套 WebView")
+            if (not ctx.independent or not ctx.reader or request.body is not None
+                    or request.web_js or request.headers
+                    or urlsplit(request.url)[:2] != urlsplit(ctx.base)[:2]):
+                raise Unsupported("脚本 WebView 仅限同站公开页面")
+            feature("同站网页渲染")
         target = request.url if isinstance(request, Request) else request
     else:
         target = clean(url)
@@ -489,7 +593,8 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
             request = replace(prepared, headers=tuple(merged.items()))
     reader = ctx.reader or Reader(timeout=20)
     try:
-        dest, doc = reader(request)
+        dest, doc = (reader.read_script(request) if hasattr(type(reader), "read_script")
+                     else reader(request))
     except (FetchTimeout, PublicAddressUnavailable, Unsupported):
         raise
     except Problem as exc:
@@ -508,6 +613,10 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
         raise Unsupported("脚本请求的内容过大")
     feature("脚本请求")
     if metadata:
+        if (ctx.independent and body is None and ctx.mode == "搜索" and dest != target
+                and clean(ctx.base) == target and urlsplit(dest).scheme == "https"
+                and urlsplit(dest).path in ("", "/") and not urlsplit(dest).query):
+            ctx.entry_redirect = clean(dest)
         return {"body": text, "url": dest, "redirected": dest != target}
     return text
 
@@ -652,10 +761,16 @@ def _host_value(ctx, request, root):
         from expressions import raw_text
         from fetch import Request, clean
 
+        script = ""
+        if isinstance(payload, str) and payload.startswith("["):
+            address, script = json.loads(payload)
+            if not ctx.independent or not script or script != ctx.env.get("contentWebJs"):
+                raise Unsupported("仅能使用书源声明的正文渲染规则")
+            payload = address
         url = clean(str(payload))
         if not ctx.reader or urlsplit(url)[:2] != urlsplit(ctx.base)[:2]:
             raise Unsupported("脚本 WebView 仅限同站公开页面")
-        _, doc = ctx.reader(Request(url, web_view=True))
+        _, doc = ctx.reader(Request(url, web_view=True, web_js=script))
         return raw_text(doc)
     if kind == "query":
         from expressions import script_query
@@ -684,10 +799,11 @@ def _host_value(ctx, request, root):
         try:
             data = json.loads(payload)
             soup = BeautifulSoup(data["html"], "html.parser")
-            for tag in soup.select(data["css"], limit=500):
-                tag.decompose()
+            for tag in _jsoup_nodes(soup, data["css"], 500):
+                if tag.parent is not None:
+                    tag.decompose()
             return soup.decode_contents()
-        except (ValueError, KeyError, TypeError, NotImplementedError, SyntaxError):
+        except Exception:
             raise Unsupported("无法移除脚本指定的元素") from None
     if kind == "select":
         data = json.loads(payload or "{}")
@@ -755,6 +871,20 @@ def calculate(script, result="", *, root=None, rows=None):
             "cookie.removeCookie(source.key)",
         ):
             return ""
+    # Some Legado regex literals contain a title template. Treat the title
+    # strictly as literal data, never substitute a script supplied by a page.
+    marker = "{{\nn=(t=title.match("
+    if marker in script:
+        start = script.index(marker)
+        end = script.find("}}", start + len(marker))
+        if end > start and end - start < 900 and "n!=t" in script[start:end]:
+            title = str(ctx.env.get("chapter", {}).get("title", ""))[:256].strip()
+            short = re.sub(r"^(?:正文\s*|第?[一二三四五六七八九十百千万〇零0-9]+[章回话話节]\s*)+", "", title)
+            def literal(value):
+                units = value.encode("utf-16-be")
+                return "".join(r"\u" + units[n:n+2].hex() for n in range(0, len(units), 2))
+            labels = [literal(t) for t in dict.fromkeys((title, short)) if t]
+            script = script[:start] + ("(?:" + "|".join(labels) + ")" if labels else "(?!)") + script[end+2:]
     ctx.js_count += 1
     if ctx.js_count > 150:
         raise Unsupported("单入口脚本次数超过上限")
@@ -795,6 +925,7 @@ def calculate(script, result="", *, root=None, rows=None):
         )
     )[:8]
     net_calls = 0
+    optional_error = None
     deadline = time.monotonic() + HOST_TIMEOUT
     for calls in range(MAX_HOST_CALLS + 1):
         job = {
@@ -814,6 +945,8 @@ def calculate(script, result="", *, root=None, rows=None):
         except (subprocess.SubprocessError, OSError, ValueError, RecursionError):
             raise Unsupported("隔离脚本执行失败、超时或依赖未实现的接口") from None
         if isinstance(reply, dict) and "scriptError" in reply:
+            if optional_error is not None:
+                raise optional_error
             raise Unsupported(_SCRIPT_ERRORS.get(str(reply["scriptError"]), "书源脚本运行中断"))
         if isinstance(reply, dict) and "host" in reply:
             request = reply["host"]
@@ -830,7 +963,16 @@ def calculate(script, result="", *, root=None, rows=None):
                 net_calls += 1
                 if net_calls > MAX_NET_CALLS:
                     raise Unsupported("脚本网络请求过多")
-            host[key] = _host_value(ctx, request, root)
+            try:
+                host[key] = _host_value(ctx, request, root)
+            except ScriptFetchError as exc:
+                # Let a script's own try/catch choose its local fallback for
+                # a failed optional text attachment. Never repeat the request.
+                if request.get("kind") != "ajax" or "catch" not in body or "脚本接口返回非文本" not in str(exc):
+                    raise
+                host[key] = {"unavailable": True}
+                optional_error = exc
+                feature("脚本附件不可用，尝试页面回退")
             continue
         try:
             out, variables = reply
@@ -842,6 +984,8 @@ def calculate(script, result="", *, root=None, rows=None):
             or len(json.dumps(variables)) > 200000
         ):
             raise Unsupported("脚本变量超出上限")
+        if optional_error is not None and not out:
+            raise optional_error
         ctx.variables = variables
         return out
     raise Unsupported("脚本调用接口的次数超过上限")

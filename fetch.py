@@ -66,6 +66,12 @@ def web_view(url, script="", wait_ms=600):
     return _render_web_view(url, script or "", int(wait_ms))
 
 
+def _allowed_port(port):
+    # These two ports occur in public mobile book catalogs. The web server
+    # keeps its original port policy. All targets still require public DNS.
+    return port in (None, 80, 443) or (_android() and port in (5006, 7987))
+
+
 def clean(url):
     try:
         p = urlsplit(urldefrag(url.strip())[0])
@@ -73,7 +79,7 @@ def clean(url):
         if (
             p.scheme not in ("http", "https")
             or p.username is not None
-            or p.port not in (None, 80, 443)
+            or not _allowed_port(p.port)
             or "." not in host
             or not re.fullmatch(r"[a-z0-9.-]+", host)
             or host.endswith((".local", ".localhost", ".internal"))
@@ -90,7 +96,8 @@ def clean(url):
             )
         )
     except (ValueError, UnicodeError):
-        raise Problem("请使用公开的 HTTP(S) 网址，仅支持 80 和 443 端口") from None
+        raise Problem("请使用公开的 HTTP(S) 网址，地址或端口不受支持" if _android()
+                      else "请使用公开的 HTTP(S) 网址，仅支持 80 和 443 端口") from None
 
 
 PROXY_POOLS = (
@@ -218,6 +225,33 @@ def _android():
     return hasattr(sys, "getandroidapilevel") or sys.platform == "android"
 
 
+def _phone_proxy(p):
+    if not _android():
+        return ""
+    try:
+        from java import jclass
+    except ImportError:
+        return ""
+    try:
+        network = jclass("io.github.wuwowudao.bookforge.PhoneNetwork")
+        value = str(network.proxyFor(p.scheme, p.hostname, p.port or -1))
+        if not value:
+            return ""
+        proxy = urlsplit(value)
+        if (proxy.scheme == "http" and proxy.hostname and proxy.port and proxy.username is None
+                and not (proxy.path or proxy.query or proxy.fragment)
+                and re.fullmatch(r"[A-Za-z0-9.:%_-]+", proxy.hostname)):
+            return value
+    except Exception:
+        pass
+    raise Problem("系统代理配置不可用，请检查代理类型和端口")
+
+
+def _proxy_for(p):
+    configured = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
+    return (configured, False) if configured else (_phone_proxy(p), True)
+
+
 def _phone_addresses(host, end):
     """Ask Android itself to refresh the name on the current app network."""
     budget = min(4000, int((end - time.monotonic()) * 1000))
@@ -313,14 +347,18 @@ def network_test(public_dns=False):
     _lookup(host, "system", lambda host, _: _system_ips(host), end, book)
     if _android():
         _lookup(host, "phone", _phone_addresses, end, book)
-    proxy = os.getenv("https_proxy") or os.getenv("HTTPS_PROXY")
+    try:
+        proxy, phone = _proxy_for(urlsplit("https://" + host))
+    except Problem:
+        return {"events": book.events, "testHost": host, "route": "unavailable"}
+    route = "proxy" if proxy else "default"
     for server, query in _providers(_android()):
-        if not public_dns or proxy or time.monotonic() >= end:
-            result = "off" if not public_dns else "proxy" if proxy else "timeout"
+        if not public_dns or (proxy and not phone) or time.monotonic() >= end:
+            result = "off" if not public_dns else "proxy" if proxy and not phone else "timeout"
             _event(book, "dns", result, time.monotonic(), provider=server, count=0)
         else:
             _lookup(host, server, query, end, book)
-    return {"events": book.events, "testHost": host}
+    return {"events": book.events, "testHost": host, "route": route}
 
 
 def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=None, book=None):
@@ -339,6 +377,9 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=N
         if fresh:
             return fresh
         if phone_deadline is not None or dns_deadline is not None:
+            if addresses and all(any(ip in pool for pool, _ in PROXY_POOLS) for ip in addresses):
+                detail = "备用 DNS 也未取得公网地址" if dns_deadline else "可开启备用 DNS 后复测"
+                raise PublicAddressUnavailable("代理返回虚拟地址（fake-ip），" + detail + "，或调整代理的 DNS 模式")
             method = "手机网络" if phone_deadline is not None else "系统网络"
             if dns_deadline is not None:
                 method += "和备用 DNS"
@@ -391,6 +432,21 @@ def decode(data, ctype):
     return data.decode("utf-8", "replace")
 
 
+def decode_script_text(data, ctype):
+    if data.startswith((b"PK\x03\x04", b"%PDF-", b"GIF87a", b"GIF89a", b"\x89PNG", b"\xff\xd8\xff")):
+        raise Problem("脚本接口返回非文本文件")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            text = data.decode("utf-16")
+        except UnicodeError:
+            raise Problem("脚本接口文本编码不完整") from None
+    else:
+        text = decode(data, ctype).removeprefix("\ufeff")
+    if re.search(r"[\x00-\x08\x0b\x0e-\x1f\x7f]", text) or "\ufffd" in text:
+        raise Problem("脚本接口返回非文本或无法识别的编码")
+    return text
+
+
 @dataclass(frozen=True)
 class Request:
     url: str
@@ -399,6 +455,7 @@ class Request:
     web_view: bool = False
     web_js: str = ""
     wait_ms: int = 600
+    script_text: bool = False
 
     @property
     def method(self):
@@ -430,15 +487,19 @@ def _routes(host, end, public_dns, book, candidates):
 def download(request, end, addresses, *, public_dns=False):
     url = request.url
     p = urlsplit(url)
-    proxy = os.getenv(p.scheme + "_proxy") or os.getenv(p.scheme.upper() + "_PROXY")
+    proxy, phone = _proxy_for(p)
+    # With explicit DNS consent Android can tunnel to a checked public IP.
+    # Preserve the real hostname in Host, SNI and certificate verification.
+    tunnel = bool(proxy and phone and public_dns and p.scheme == "https")
+    route_key = (p.hostname, "tunnel" if tunnel else "proxy") if proxy and phone else p.hostname
     book = addresses if isinstance(addresses, AddressBook) else None
-    if p.hostname not in addresses:
-        if book is not None and p.hostname in book.failures:
-            raise PublicAddressUnavailable(book.failures[p.hostname])
+    if route_key not in addresses:
+        if book is not None and route_key in book.failures:
+            raise PublicAddressUnavailable(book.failures[route_key])
         android = hasattr(sys, "getandroidapilevel") or sys.platform == "android"
         try:
-            addresses[p.hostname] = _public_addresses(
-                p.hostname, pinned=not proxy, dns_deadline=end if public_dns else None,
+            addresses[route_key] = _public_addresses(
+                p.hostname, pinned=not proxy or tunnel, dns_deadline=end if public_dns else None,
                 phone_deadline=end if android else None,
                 book=book,
             )
@@ -451,12 +512,12 @@ def download(request, end, addresses, *, public_dns=False):
                 and re.search(r"\.[a-z]{2,}$", p.hostname)
             ):
                 if isinstance(exc, PublicAddressUnavailable) and book is not None and not proxy:
-                    book.failures[p.hostname] = str(exc)
+                    book.failures[route_key] = str(exc)
                 raise
-            addresses[p.hostname] = None
+            addresses[route_key] = None
     if time.monotonic() >= end:
         raise FetchTimeout("域名解析超时")
-    resolved = addresses[p.hostname]
+    resolved = addresses[route_key]
     # Only a failed TCP connect before a GET can be retried. Never replay a POST,
     # a TLS error, a response, a read timeout or a request through a forward proxy.
     retry = not proxy and request.method == "GET"
@@ -472,7 +533,10 @@ def download(request, end, addresses, *, public_dns=False):
         if book is not None and not proxy:
             details["provider"] = book.origins.get((p.hostname, ip), "system")
         try:
-            response = _download_at(request, end, p, proxy, ip)
+            if tunnel:
+                response = _download_at(request, end, p, proxy, ip, tunnel=True)
+            else:
+                response = _download_at(request, end, p, proxy, ip)
         except urllib3.exceptions.ConnectTimeoutError:
             _event(book, "request", "connect_failed", start, **details)
             if not retry or attempt >= 4:
@@ -504,7 +568,7 @@ def download(request, end, addresses, *, public_dns=False):
     raise FetchTimeout("可用公网地址均无法建立连接")
 
 
-def _download_at(request, end, p, proxy, ip):
+def _download_at(request, end, p, proxy, ip, *, tunnel=False):
     url = request.url
     tls = {}
     if p.scheme == "https" and (
@@ -515,9 +579,15 @@ def _download_at(request, end, p, proxy, ip):
         if bundle := os.getenv("SSL_CERT_FILE"):
             tls["ca_certs"] = bundle
     if proxy:
-        # Managed forward proxies enforce network policy and resolve the target.
-        pool = urllib3.ProxyManager(proxy, **tls)
         target = url
+        if tunnel:
+            authority = f"[{ip}]" if ":" in ip else ip
+            target = urlunsplit(("https", authority + ":" + str(p.port or 443), p.path, p.query, ""))
+            tls.update(server_hostname=p.hostname, assert_hostname=p.hostname)
+        try:
+            pool = urllib3.ProxyManager(proxy, **tls)
+        except (ValueError, urllib3.exceptions.HTTPError):
+            raise Problem("系统代理配置无法使用") from None
     else:
         args = (
             {"server_hostname": p.hostname, "assert_hostname": p.hostname}
@@ -559,23 +629,24 @@ def _download_at(request, end, p, proxy, ip):
                     for k, v in request.headers
                     if same and (body is not None or k.lower() != "content-type")
                 )
-                return Request(dest, body, headers), None
+                return Request(dest, body, headers, script_text=request.script_text), None
             if r.status != 200:
                 raise HTTPStatusProblem(r.status)
             ctype = r.headers.get("content-type", "")
-            if (
-                ctype
-                and "html" not in ctype.lower()
-                and "text/plain" not in ctype.lower()
-                and "json" not in ctype.lower()
-                and ctype.split(";")[0].strip().lower()
-                not in (
-                    "application/javascript",
-                    "text/javascript",
-                    "application/x-javascript",
-                )
-            ):
-                raise Problem("响应不是 HTML 或 JSON")
+            mime = ctype.partition(";")[0].strip().lower()
+            ordinary = (not mime or "html" in mime or "json" in mime or
+                        mime in ("text/plain", "application/javascript", "text/javascript",
+                                 "application/x-javascript"))
+            # Some text downloads are declared as an attachment or generic
+            # stream. Only the script bridge can ask for this bounded text.
+            attachment = request.script_text and (
+                mime.startswith("text/") or mime in (
+                    "application/octet-stream", "binary/octet-stream", "application/xml",
+                    "application/x-download", "application/force-download", "application/txt",
+                ) or mime.endswith("+xml")
+            )
+            if not ordinary and not attachment:
+                raise Problem("脚本接口返回非文本文件" if request.script_text else "响应不是 HTML 或 JSON")
             data = bytearray()
             for chunk in r.stream(32768):
                 data.extend(chunk)
@@ -583,17 +654,21 @@ def _download_at(request, end, p, proxy, ip):
                     raise Problem("页面超过 3 MB")
                 if time.monotonic() > end:
                     raise FetchTimeout("请求超时")
+            if request.script_text:
+                return url, decode_script_text(bytes(data), ctype)
             return url, decode(bytes(data), ctype)
         finally:
             r.close()
     except urllib3.exceptions.ConnectTimeoutError:
         raise
+    except urllib3.exceptions.ProxyError:
+        raise Problem("系统代理连接失败，请检查代理服务与转发规则") from None
     except urllib3.exceptions.SSLError:
         raise Problem("HTTPS 握手或证书校验失败") from None
     except urllib3.exceptions.TimeoutError:
         raise FetchTimeout("网站请求超时，请稍后重试") from None
     except urllib3.exceptions.HTTPError:
-        raise Problem("网络连接失败，请检查站点和 HTTPS 证书") from None
+        raise Problem("网络连接失败，请检查当前网络或系统代理") from None
     finally:
         pool.clear() if proxy else pool.close()
 
@@ -651,6 +726,13 @@ class Reader:
         self.structured = False
         self.public_dns = False
 
+    def read_script(self, url):
+        request = url if isinstance(url, Request) else Request(url)
+        request = replace(request, url=clean(request.url))
+        if request in self.cache:
+            return self.cache[request]
+        return self(replace(request, script_text=True))
+
     def __call__(self, url):
         request = url if isinstance(url, Request) else Request(url)
         start = request = replace(request, url=clean(request.url))
@@ -675,6 +757,9 @@ class Reader:
             if time.monotonic() > self.end:
                 raise FetchTimeout("已达到单站时间上限")
             if html is not None:
+                if request.script_text and not html.lstrip().startswith(("<", "{", "[")):
+                    self.cache[start] = self.cache[request] = (url, html)
+                    return url, html
                 if self.structured and "window.atob(dstr)" in html:
                     data = literal_book_data(html)
                     if data is not None:

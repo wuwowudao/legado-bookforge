@@ -33,7 +33,8 @@ RUNTIME = r"""
         (k === "key" || k === "page") ? String(env[k] ?? "") : "";
       const put = (k,v) => (vars[k] = String(v));
       const noop = () => undefined;
-      const source = {get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
+      const ruleContent = {webJs: env.contentWebJs || "", getWebJs: () => env.contentWebJs || ""};
+      const source = {ruleContent, getContentRule: () => ruleContent, get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
           getLoginHeader: () => null, header: env.safeHeaders, putVariable: v => put("_source", v),
           bookSourceName: env.bookSourceName ?? "", bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
@@ -42,7 +43,10 @@ RUNTIME = r"""
       let pending;
       const call = (kind, payload) => {
         const key = kind + "\u0000" + payload;
-        if (Object.prototype.hasOwnProperty.call(host, key)) return host[key];
+        if (Object.prototype.hasOwnProperty.call(host, key)) {
+          if (kind === "ajax" && host[key]?.unavailable) throw Error("Text unavailable");
+          return host[key];
+        }
         // User try/catch must not swallow the request to the host.
         pending ??= {kind, payload};
         throw new Error("Host request pending");
@@ -143,6 +147,7 @@ RUNTIME = r"""
             getKey:()=>k, getValue:()=>v, toString:()=>k+'="'+v+'"',
           })),
           parent: () => ({attr: k=>String(data.parentAttrs[k] ?? "")}),
+          parents: () => ({contains: node => (data.ancestors || []).includes(elementInfo.get(node)?.order)}),
           html: () => data.html, outerHtml: () => data.outerHtml,
           select: sel => {
             const css = String(sel);
@@ -196,7 +201,7 @@ RUNTIME = r"""
             });
             return selected;
           },
-          remove,
+          remove: index => Number.isInteger(index) ? list.splice(index, 1)[0] : remove?.(),
         };
         for (const [key, value] of Object.entries(methods))
           Object.defineProperty(list, key, {value, configurable: true});
@@ -212,7 +217,15 @@ RUNTIME = r"""
       };
       const Jsoup = {parse: html => ({
         selectFirst(sel) { return this.select(sel).first(); },
-        select: sel => localSelect(html,sel),
+        select: sel => {
+          const list = localSelect(html,sel);
+          const drop = list.remove;
+          Object.defineProperty(list, "remove", {configurable:true, value: index => {
+            if (Number.isInteger(index)) return drop(index);
+            html = call("remove", toJSON({html:String(html),css:String(sel)}));
+          }});
+          return list;
+        },
         text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
         body: () => ({text: () => String(html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()}),
         html: () => String(html), outerHtml: () => String(html),
@@ -414,7 +427,8 @@ RUNTIME = r"""
         digestHex: (s, algorithm) => call("digest", toJSON([String(s), String(algorithm)])),
         startBrowserAwait: () => call("interactive", ""),
         webView: (html, url, script) => {
-          if (html || script) throw Error("Unsupported WebView arguments");
+          if (html || (script && script !== env.contentWebJs)) throw Error("Unsupported WebView arguments");
+          if (script) return call("webView", toJSON([String(url), script]));
           return call("webView", String(url));
         },
         hexDecodeToString: s => {

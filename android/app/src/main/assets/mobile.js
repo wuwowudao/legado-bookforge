@@ -193,7 +193,7 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
   };
   const allow = (s, values) => values.includes(s) ? s : undefined;
   const fault = s => allow(s, ["network", "site", "auth", "engine", "rule", "unknown"]);
-  const reason = s => typeof s === "string" && /^(dns|timeout|quota|refused|chapter_unavailable|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
+  const reason = s => typeof s === "string" && /^(dns|timeout|quota|refused|chapter_unavailable|empty_search|response_type|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
   const network = events => (events || []).slice(0, 240).map(e => ({
     类型: allow(e.kind, ["dns", "request"]),
     入口: stage(e.mode), 阶段: stage(e.stage),
@@ -221,7 +221,7 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
     入口结果: (row.branches || []).map(b => ({
       入口: stage(b.mode), 状态: status(b.status), 分类: fault(b.fault), 判定依据: reason(b.reasonCode),
       首次依据: reason(b.firstSample?.reasonCode), 复测依据: reason(b.secondSample?.reasonCode),
-      换样本通过: b.resampled ? allow(b.sampleKind, ["chapter", "book"]) : undefined,
+      换样本通过: b.resampled ? allow(b.sampleKind, ["chapter", "book", "keyword"]) : undefined,
       脚本调用: number(b.scriptCalls),
       脚本引擎: (b.engines || []).filter(e => ["QuickJS", "WebView", "未执行"].includes(e)),
     })),

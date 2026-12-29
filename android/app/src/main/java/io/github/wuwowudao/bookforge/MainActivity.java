@@ -51,12 +51,19 @@ public final class MainActivity extends Activity {
     private boolean exportHelper;
     WebView web;
     NativeCheck nativeCheck;
+    AppUpdater updates;
+
+    @Override protected void onResume() {
+        super.onResume();
+        updates.resume();
+    }
     private static final String OPENING = "openingWebView";
     private boolean awaitingPage;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        updates = new AppUpdater(this, workers);
         ScriptSandbox.init(this);
         WebEngine.init(this);
         FrameLayout container = new FrameLayout(this);
@@ -204,6 +211,11 @@ public final class MainActivity extends Activity {
                 return;
             }
             int id = msg.getInt("id");
+            if (endpoint.equals("updates")) {
+                updates.show();
+                reply.postMessage(new JSONObject().put("id", id).put("result", true).toString());
+                return;
+            }
             if (endpoint.equals("environment")) {
                 android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
                 JSONObject info = new JSONObject()

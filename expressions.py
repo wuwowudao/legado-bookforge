@@ -728,6 +728,7 @@ def parse(raw, field=False, depth=0):
         return ("xpath", xpath(expr), expr)
     if (
         path.lower().startswith("@json:")
+        or (field and re.fullmatch(r"\.[A-Za-z_][\w]*", path))
         or path.startswith(("$[", "$."))
         or path in ("$", "$.")
         or re.fullmatch(r"[a-zA-Z_][\w.]*\[\*\](?:\.\w+|\[\*\])*", path)
@@ -744,6 +745,7 @@ def parse(raw, field=False, depth=0):
             json_path(
                 path[6:]
                 if path.lower().startswith("@json:")
+                else "$" + path if path.startswith(".")
                 else "$"
                 if path == "$."
                 else path
@@ -913,7 +915,15 @@ def evaluate(root, node, limit=3000, *, list_input=False):
                 substitute(item, node[2])
                 for item in _strings(root, node[1], limit, list_input=True)
             ]
-        return [substitute(value(root, node[1], limit > 1), node[2])]
+        text = value(root, node[1], limit > 1)
+        # Inline chapter-title and footer removal must not eat every later
+        # paragraph when the HTML serializer put the document on one line.
+        if ".*" in node[2][0] and not node[2][1] and "<" in text and (
+            "{{chapter.title}}" in node[2][0] or "{{title}}" in node[2][0]
+            or "最新网址" in node[2][0] or "本书首发" in node[2][0]
+        ):
+            text = re.sub(r"(?i)(<br\s*/?>|</(?:p|div|li|h[1-6])\s*>)(?![\r\n])", r"\g<0>\n", text)
+        return [substitute(text, node[2])]
     if typ == "t2s":
         text = value(root, node[1], True) if node[1] else raw_text(root)
         if len(text) > 400000:

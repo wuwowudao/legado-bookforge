@@ -154,10 +154,16 @@ function dialog(title, html) {
 }
 $("close").onclick = () => document.querySelector("dialog").close();
 
+$("body").addEventListener("click", e => {
+  if (e.target.id === "checkUpdates" && window.bookforgeRequest) {
+    window.bookforgeRequest("updates").catch(() => toast("无法打开更新设置"));
+  }
+});
 $("help").onclick = () =>
   dialog(
     "使用指南",
     `
+${window.bookforgeRequest ? '<button id="checkUpdates" type="button">检查更新</button>' : ""}
 <h3>1. 单独制作</h3><p>每行输入一个公开书目网址，每批最多 50 个。填写书名时会识别 GET 搜索表单，也可输入带 {{key}} 的搜索模板。制作只采集首章样本并分类。可导出草稿，或点「加入检验」把当前筛选范围内的制作结果加入待检列表。</p>
 <h3>2. 导入已有书源</h3><p>「书源检验」支持上传或粘贴阅读 3.0 JSON。可导入单个对象、数组或多个文件，内容完全相同的记录自动去重。上传后不会自动请求站点。任务完成后书源与结果保存在本机，请勿导入含密钥或登录凭据的文件。</p>
 <h3>3. 开始检验</h3><p>「工坊直检」独立重查筛选范围内的所有书源，替换上次检验结果。它不需要阅读、回执或局域网地址。「仅预检规则」检查待检验和未完成的书源，不联网访问目标站点，不运行脚本。可进入实测的书源保留为待检。优先检查筛选范围内的待检项，包含所有分页。可点某条单独检验。默认勾选搜索、发现、详情、目录、正文，每次超时 180 秒。超时项默认以并发 2 复测一次。批量重检会保留客户端通过项，仍可在详情里单条重检。有搜索和发现两个入口时分别取第一本书，检查首个可读章节。点「仅检验发现」可筛出只有发现入口的书源并关闭搜索。「恢复全部」会退出这个筛选。要对所有书源单独检查发现，可手动取消勾选搜索。点击「判定标准」了解各项条件。</p>
@@ -177,6 +183,8 @@ $("networkTest").onclick = async () => {
   try {
     const data = await post("network", {publicDns: $("publicDns").checked}, new AbortController().signal);
     dialog("当前网络检测", "<p>仅检查 example.org 的域名解析。能解析不代表所有书源都可连接。</p>" +
+      (data.route === "proxy" ? "<p>已检测到 HTTP 代理。HTTPS 可在开启备用 DNS 后通过代理连接已核对的公网地址。</p>" :
+       data.route === "unavailable" ? "<p>系统代理不可用，请检查代理类型和端口。</p>" : "") +
       data.events.map(e => "<p>" + safe(eventLine(e)) + "</p>").join(""));
   } catch {
     toast("网络检测未完成，书源结果保持不变");
@@ -863,7 +871,7 @@ function summary(r) {
       r.branches
         .map(
           (b) =>
-            b.mode + (b.resampled ? (b.sampleKind === "chapter" ? " · 换章后通过" : " · 换书后通过") : "") + " · " + (b.book ? "《" + b.book + "》" : states[b.status]),
+            b.mode + (b.resampled ? (b.sampleKind === "chapter" ? " · 换章后通过" : b.sampleKind === "keyword" ? " · 换关键词后通过" : " · 换书后通过") : "") + " · " + (b.book ? "《" + b.book + "》" : states[b.status]),
         )
         .join(" / ") +
       (r.branches.some((b) => b.linkOnly) ? " · 未请求正文" : "") +
@@ -1054,6 +1062,7 @@ $("list").onclick = (e) => {
      ${r.deviceAt ? "<p>阅读客户端回执 · " + safe(new Date(r.deviceAt).toLocaleString("zh-CN")) + "<br>按手机端设置执行，重新检验将使用网页端。</p>" : ""}
      ${r.firstTimeout ? "<p>首轮超时，已复测一次。以下为复测结果。<br>首轮记录　" + safe(r.firstTimeout.error || "请求超时") + "</p>" : ""}
      ${r.timeout ? "<p>当前网络或设备未在时限内完成检验。可单条重试。</p>" : ""}
+     ${r.error ? "<p><strong>停止原因</strong>　" + safe(r.error) + "</p>" : ""}
      ${technicalSummary(r)}
      ${networkDetails(r)}
      ${r.direct ? "<p>工坊直检 · 已完成 " + Number(r.completedSteps || 0) + " 步" +
@@ -1072,8 +1081,9 @@ $("list").onclick = (e) => {
       <p class="inputError"></p>
       <button id="applyEdit" class="outline">保存为待检</button>
      </details>
-     <button id="recheck" class="primary">${r.direct ? "重新直检" : r.status === "pending" ? "检验此书源" : "重新检验"}</button>
-     ${!r.direct ? '<button id="directOne" class="outline">工坊直检此条</button>' : ""}
+     <button id="${r.direct ? "recheck" : "directOne"}" class="primary">${r.direct ? "重新直检" : "工坊直检此条"}</button>
+     ${r.direct && r.branches?.some(b => b.mode === "搜索" && b.reasonCode === "single_sample" && b.error?.includes("书籍列表为空"))
+       ? '<button id="otherTerm" class="outline">换关键词复测</button>' : ""}
      ${r.repairable === true ? '<button id="repairOne" class="outline">修复并复检</button>' : ""}`,
   );
   const saveEdit = () => {
@@ -1112,8 +1122,13 @@ $("list").onclick = (e) => {
       batch([r], repair, [], false, direct);
     }
   };
-  $("recheck").onclick = () => checkOne(!r.direct && $("repair").checked, !!r.direct);
-  if ($("directOne")) $("directOne").onclick = () => checkOne(false, true);
+  $(r.direct ? "recheck" : "directOne").onclick = () => checkOne(false, true);
+  if ($("otherTerm")) $("otherTerm").onclick = () => {
+    if (!saveEdit()) return;
+    const term = r.key === "三国" ? "西游" : "三国";
+    $("close").click();
+    batch([r], false, [], false, true, term);
+  };
   if ($("repairOne")) $("repairOne").onclick = () => checkOne(true);
 };
 
@@ -1183,7 +1198,7 @@ function technicalSummary(r) {
       b.mode,
       b.status === "ready" ? "待联网" : states[b.status],
       b.method,
-      ...(b.features || []),
+      ...(b.features?.length ? ["使用功能（非错误）　" + b.features.join("、")] : []),
     ]
       .filter(Boolean)
       .join(" · "),
@@ -1382,7 +1397,7 @@ $("native").onclick = () => {
   };
 };
 
-function requestFor(r, repair, rules, independent = false) {
+function requestFor(r, repair, rules, independent = false, term = "") {
   if (!checking()) return { url: r.url, key: r.key, repair, rules };
   const source = {};
   for (const k of [
@@ -1450,11 +1465,14 @@ function requestFor(r, repair, rules, independent = false) {
     )
       source[name] = { bookList: "" };
   }
+  if (term && source.ruleSearch && typeof source.ruleSearch === "object") {
+    source.ruleSearch.checkKeyWord = term;
+  }
   if (r.input.jsSource || String(r.input.mainJs ?? "").trim())
     source.jsSource = true;
   return {
     source,
-    key: $("checkKey").value.trim(),
+    key: term || $("checkKey").value.trim(),
     repair: repair && r.repairable === true,
     options: { ...readSettings(), independent, publicDns: $("publicDns").checked },
   };
@@ -1550,7 +1568,7 @@ function* preflightGroups(items, repair, rules) {
   if (group.length) yield { group, payload };
 }
 
-async function batch(items, repair, rules = [], preview = false, direct = false) {
+async function batch(items, repair, rules = [], preview = false, direct = false, term = "") {
   if (!items.length || busy || importing) return;
   if (checking() && !$("checkTimeout").reportValidity()) return;
   busy = true;
@@ -1614,7 +1632,7 @@ async function batch(items, repair, rules = [], preview = false, direct = false)
       try {
         data = await post(
           checking() ? "check" : "make",
-          requestFor(r, repair, rules, direct),
+          requestFor(r, repair, rules, direct, term),
         );
       } catch (e) {
         if (progress.stopped) return;
@@ -1740,7 +1758,11 @@ async function diagnostics(full) {
     render();
   }
 };
-$("checkStart").onclick = () => batch(toCheck(visible()), $("repair").checked);
+$("checkStart").onclick = () => {
+  const items = toCheck(visible());
+  const repair = $("repair").checked && items.some(r => r.repairable);
+  return batch(items, repair, [], false, !repair);
+};
 $("export").onclick = () => {
   const sources = exportable().map(outputSource);
   if (!sources.length) return;
@@ -1794,7 +1816,8 @@ function exportReport(items) {
     失效分组: r.tags,
     入口结果: r.branches,
     部分通过的入口: passedModes(r).length ? passedModes(r) : undefined,
-    换书后通过: r.branches?.some(b => b.resampled && b.sampleKind !== "chapter") || undefined,
+    换书后通过: r.branches?.some(b => b.resampled && (!b.sampleKind || b.sampleKind === "book")) || undefined,
+    换关键词后通过: r.branches?.some(b => b.resampled && b.sampleKind === "keyword") || undefined,
     换章后通过: r.branches?.some(b => b.resampled && b.sampleKind === "chapter") || undefined,
     关键词: r.key,
     抽查书名: r.book,

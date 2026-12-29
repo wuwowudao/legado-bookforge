@@ -143,7 +143,9 @@ final class NativeCheck extends LinearLayout {
         publicDns.setOnCheckedChangeListener((button, checked) ->
                 activity.getPreferences(0).edit().putBoolean("phoneDnsPair", checked).apply());
         addView(publicDns);
-        probe = button(bar(), "检测当前网络", false, v -> testNetwork());
+        LinearLayout networkBar = bar();
+        button(networkBar, "检查更新", false, v -> activity.updates.show());
+        probe = button(networkBar, "检测当前网络", false, v -> testNetwork());
         probe.setTag("networkProbe");
         LinearLayout primary = bar();
         primary.setPadding(0,dp(7),0,0);
@@ -400,8 +402,12 @@ final class NativeCheck extends LinearLayout {
                 String payload = new JSONObject().put("publicDns", backup).toString();
                 String json = MainActivity.runtime(activity.getApplicationContext())
                         .getModule("mobile_engine").callAttr("dispatch", "network", payload).toString();
-                message = "仅查询 example.org 的 DNS，不代表特定网站可访问。\n\n"
-                        + networkText(new JSONObject(json).getJSONArray("events"));
+                JSONObject report = new JSONObject(json);
+                String route = report.optString("route");
+                message = ("proxy".equals(route) ? "当前网络使用系统 HTTP 代理。\n" :
+                        "unavailable".equals(route) ? "系统代理不可用，请检查代理类型和端口。\n" : "")
+                        + "仅查询 example.org 的 DNS，不代表特定网站可访问。\n\n"
+                        + networkText(report.getJSONArray("events"));
             } catch (RuntimeException | JSONException ex) { message = "网络检测未能完成"; }
             String detail = message;
             post(() -> {

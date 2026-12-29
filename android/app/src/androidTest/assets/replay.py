@@ -247,3 +247,29 @@ with patch("verification.Reader", return_value=read_page), patch.dict(pages):
     record = run("check", source=no_search, options={"independent": True})
     assert record["status"] == "passed" and record["branches"][0]["sampleKind"] == "chapter", record
     assert record["branches"][0]["firstSample"] == {"stage": "正文", "reasonCode": "chapter_unavailable"}
+
+# Exercise the APK's own script runtime and Android proxy routing without sending a request.
+import fetch
+assert fetch.decode_script_text("春天".encode("gb18030"), "application/octet-stream") == "春天"
+token = current.set(Session(home, "春天", False, independent=True))
+try:
+    current.get().env["contentWebJs"] = "document.body.innerText"
+    assert calculate("source.getContentRule().getWebJs()") == "document.body.innerText"
+    assert calculate("org.jsoup.Jsoup.parse(result).select('a:eq(0)').text()",
+                     "<div><a>甲</a><a>乙</a></div>") == "甲"
+finally:
+    current.reset(token)
+with patch("fetch._phone_proxy", return_value="http://127.0.0.1:8123"), \
+        patch("fetch._system_ips", return_value=("198.18.0.1",)), \
+        patch("fetch._phone_addresses", return_value=()), \
+        patch("fetch._phone_primary_dns", return_value=("93.184.216.34",)), \
+        patch("fetch._android", return_value=True), \
+        patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
+        patch("fetch._download_at", return_value=(home, "<div>模拟页面</div>")) as download:
+    import os
+    with patch.dict(os.environ, {"HTTPS_PROXY": "", "https_proxy": ""}):
+        reader = fetch.Reader()
+        reader.public_dns = True
+        assert reader(home)[1].text == "模拟页面"
+        assert download.call_args.args[3:] == ("http://127.0.0.1:8123", "93.184.216.34")
+        assert download.call_args.kwargs.get("tunnel") is True

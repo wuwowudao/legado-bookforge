@@ -251,6 +251,17 @@ def make_request(raw, mode, *, declared=False):
                 data = "searchkey={{key}}"
                 feature("仅提交搜索词")
             same_host = urlsplit(url).hostname == urlsplit(base).hostname
+            # A same-source GET may discover the public search front door.
+            # Trust only its observed HTTPS destination for a query-only form.
+            if (not same_host and ctx.entry_redirect and mode == "搜索" and not h
+                    and not use_webview and not urlsplit(url).query
+                    and urlsplit(url)[:2] == urlsplit(ctx.entry_redirect)[:2]
+                    and urlsplit(url).path in ("/modules/article/waps.php", "/search")
+                    and data in ("searchkey={{key}}", "searchkey=" + str(ctx.env.get("key") or ""))
+                    and not re.search(r"[&;#%]", str(ctx.env.get("key") or ""))):
+                same_host = True
+                data = "searchkey={{key}}"
+                feature("按首页跳转提交公开搜索词")
             if (
                 not same_host
                 and ctx.independent

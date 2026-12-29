@@ -23,6 +23,54 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class MobileTest {
+    @Test public void onlyNewerOfficialReleaseAssetsCanBeOffered() throws Exception {
+        String hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        org.json.JSONObject item = new org.json.JSONObject()
+                .put("name", "legado-bookforge-0.10.0.apk").put("size", 42000000)
+                .put("browser_download_url", "https://other.example.org/fake.apk")
+                .put("digest", "sha256:" + hex);
+        org.json.JSONObject release = new org.json.JSONObject()
+                .put("draft", false).put("prerelease", false).put("tag_name", "v0.10.0")
+                .put("assets", new org.json.JSONArray().put(item));
+        AppUpdater.Release next = AppUpdater.parse(release, "0.9.9");
+        assertNotNull(next);
+        assertEquals(hex, next.digest);
+        assertEquals("https://github.com/wuwowudao/legado-bookforge/releases/download/"
+                + "v0.10.0/legado-bookforge-0.10.0.apk", next.url);
+        assertNull(AppUpdater.parse(release, "0.10.0"));
+        assertNull(AppUpdater.parse(release, "1.0.0"));
+        assertNull(AppUpdater.parse(release.put("draft", true), "0.9.9"));
+        assertNull(AppUpdater.parse(release.put("draft", false).put("prerelease", true), "0.9.9"));
+        release.put("prerelease", false);
+        item.put("digest", "sha256:bad");
+        try {
+            AppUpdater.parse(release, "0.9.9");
+            fail("malformed digest accepted");
+        } catch (java.io.IOException expected) { }
+        assertTrue(AppUpdater.trusted(new java.net.URL("https://release-assets.githubusercontent.com/file")));
+        assertFalse(AppUpdater.trusted(new java.net.URL("https://github.com.example.org/file")));
+        assertFalse(AppUpdater.trusted(new java.net.URL("http://github.com/file")));
+        assertFalse(AppUpdater.trusted(new java.net.URL("https://user@github.com/file")));
+    }
+
+    @Test public void androidProxySelectorSeesOriginOnly() throws Exception {
+        java.net.ProxySelector old = java.net.ProxySelector.getDefault();
+        try {
+            java.net.ProxySelector.setDefault(new java.net.ProxySelector() {
+                @Override public java.util.List<java.net.Proxy> select(java.net.URI uri) {
+                    assertEquals("https://books.example.org/", uri.toString());
+                    return java.util.Collections.singletonList(new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                            java.net.InetSocketAddress.createUnresolved("127.0.0.1", 8123)));
+                }
+                @Override public void connectFailed(java.net.URI uri, java.net.SocketAddress addr,
+                                                     java.io.IOException error) { }
+            });
+            assertEquals("http://127.0.0.1:8123", PhoneNetwork.proxyFor("https", "books.example.org", -1));
+        } finally {
+            java.net.ProxySelector.setDefault(old);
+        }
+    }
+
     @Test public void packagedEngine() throws Exception {
         Instrumentation inst = InstrumentationRegistry.getInstrumentation();
         ScriptSandbox.init(inst.getTargetContext());
