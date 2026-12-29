@@ -229,14 +229,16 @@ class DirectTest(unittest.TestCase):
         self.assertEqual(self.check()["status"], "failed")
 
     def test_second_chapter_can_rescue_an_empty_first_sample(self):
-        self.pages[HOME + "novel/a"] = "<p>本章已删除</p>"
         self.pages[HOME + "novel/b"] = '<div id="content">春天</div>'
-        result = self.check()
-        self.assertEqual(result["status"], "passed")
-        branch = result["branches"][0]
-        self.assertEqual(branch["sampleKind"], "chapter")
-        self.assertEqual(branch["firstSample"]["reasonCode"], "single_sample")
-        self.assertNotIn("_sample", branch)
+        for first, reason in (("<p>本章已删除</p>", "chapter_unavailable"),
+                              ("<article></article>", "single_sample")):
+            self.pages[HOME + "novel/a"] = first
+            result = self.check()
+            self.assertEqual(result["status"], "passed")
+            branch = result["branches"][0]
+            self.assertEqual(branch["sampleKind"], "chapter")
+            self.assertEqual(branch["firstSample"]["reasonCode"], reason)
+            self.assertNotIn("_sample", branch)
 
     def test_only_distinct_evidence_is_repairable(self):
         self.pages[HOME + "novel/a"] = self.pages[HOME + "novel/b"] = "<p>暂无内容</p>"
@@ -250,6 +252,53 @@ class DirectTest(unittest.TestCase):
         self.assertEqual(result["branches"][0]["reasonCode"], "two_samples")
         self.assertTrue(result["repairable"])
         self.assertNotIn("新正文", json.dumps(result, ensure_ascii=False))
+
+    def test_prompt_in_matching_selector_is_not_chapter_text(self):
+        for text, fault in (
+            ("请先登录", "auth"),
+            ("请先登录，才能阅读本章。", "auth"),
+            ("本章需订阅后阅读", "auth"),
+            ("请输入验证码", "auth"),
+            ("请完成安全验证", "auth"),
+            ("访问过于频繁，请稍后重试。", "site"),
+            ("网站维护中", "site"),
+        ):
+            with self.subTest(text=text):
+                self.pages[HOME + "novel/a"] = f'<div id="content"><p>{text}</p></div>'
+                result = self.check()
+                self.assertEqual(result.get("fault"), fault)
+                self.assertEqual(result["completedSteps"], 3)
+                self.assertFalse(result["repairable"])
+                self.assertFalse(result["patch"])
+                self.assertNotIn(HOME + "novel/b", self.calls)
+
+    def test_prompt_words_in_real_prose_are_not_an_interstitial(self):
+        for text in ("序", "开篇", "她看到“请先登录”，转身离开。", "输入验证码后，一封信出现在眼前。",
+                     "提示访问过于频繁。于是他决定明天再来。", "本章已被删除？他不敢相信。"):
+            self.pages[HOME + "novel/a"] = f'<div id="content">{text}</div>'
+            self.assertEqual(self.check()["status"], "passed", text)
+
+    def test_deleted_chapter_notice_can_resample_without_inventing_http_status(self):
+        self.pages[HOME + "novel/a"] = '<div id="content">本章已被删除。</div>'
+        self.pages[HOME + "novel/b"] = '<div id="content">第二章正文</div>'
+        result = self.check()
+        branch = result["branches"][0]
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(branch.get("sampleKind"), "chapter")
+        self.assertEqual(branch["firstSample"], {"stage": "正文", "reasonCode": "chapter_unavailable"})
+        self.pages[HOME + "novel/b"] = '<div id="content">该章节不存在</div>'
+        result = self.check()
+        self.assertEqual(result["fault"], "site")
+        self.assertFalse(result["repairable"])
+
+    def test_login_script_is_separate_from_unsupported_dynamic_script(self):
+        for script, fault in (("eval(source.loginUrl)", "auth"), ("eval(result)", "engine"),
+                              ("source.jsLib", "engine")):
+            self.source["searchUrl"] = "@js:" + script
+            result = self.check()
+            self.assertEqual(result["fault"], fault)
+            self.assertFalse(result["repairable"])
+            self.assertFalse(self.calls)
 
     def test_interstitial_is_not_a_rule_failure(self):
         for text, expected in (("请先登录", "auth"), ("请输入验证码", "auth"), ("访问过于频繁", "site")):

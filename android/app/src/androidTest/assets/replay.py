@@ -233,3 +233,17 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
     secondary.return_value = ()
     blocked = json.loads(native_direct(json.dumps(two), "", True))
     assert blocked["fault"] == "network" and not blocked["dnsRecovery"]
+
+# HTTP 200 with a notice inside the right selector is still not a chapter.
+with patch("verification.Reader", return_value=read_page), patch.dict(pages):
+    chapter = home + "novel/a"
+    for text, expected in (("请先登录", "auth"), ("请输入验证码", "auth"),
+                           ("访问过于频繁，请稍后重试", "site")):
+        pages[chapter] = '<div id="content">' + text + '</div>'
+        record = json.loads(native_direct(json.dumps(no_search), ""))
+        assert record["fault"] == expected and record["status"] != "passed", record
+    pages[chapter] = '<div id="content">本章已删除</div>'
+    pages[home + "novel/b"] = '<div id="content">她看到“请先登录”，转身离开。</div>'
+    record = run("check", source=no_search, options={"independent": True})
+    assert record["status"] == "passed" and record["branches"][0]["sampleKind"] == "chapter", record
+    assert record["branches"][0]["firstSample"] == {"stage": "正文", "reasonCode": "chapter_unavailable"}

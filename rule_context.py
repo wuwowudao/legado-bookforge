@@ -27,6 +27,10 @@ class Unsupported(Problem):
     pass
 
 
+class InteractionRequired(Unsupported):
+    """The site requires user action before a rule can continue."""
+
+
 @dataclass
 class Session:
     base: str
@@ -190,7 +194,7 @@ def check_script(script, *, library=False):
     if len(script) > (300000 if library else 48000):
         raise Unsupported("脚本展开后过长")
     if "source.loginUrl" in script and "eval" in script:
-        raise Unsupported("入口依赖登录或设备注册，工坊不会自动注册或提交账户")
+        raise InteractionRequired("入口依赖登录或设备注册，工坊不会自动注册或提交账户")
     if re.search(r"\beval\s*\(", script):
         raise Unsupported("需要动态执行代码（eval），请在阅读客户端复核")
     # Allow only explicitly mapped value adapters. No Java class loader is exposed.

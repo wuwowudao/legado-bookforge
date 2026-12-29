@@ -8,6 +8,7 @@ import pyjson5
 
 from fetch import Problem, Request, clean
 from rule_context import (
+    InteractionRequired,
     Unsupported,
     as_text,
     calculate,
@@ -197,7 +198,7 @@ def make_request(raw, mode, *, declared=False):
         and "cookie" in extra_js.lower()
         and not opts.get("body")
     ):
-        raise Unsupported("网站要求人机验证，未自动设置验证 Cookie")
+        raise InteractionRequired("网站要求人机验证，未自动设置验证 Cookie")
     if set(opts) - allowed or wv not in (
         "",
         "false",

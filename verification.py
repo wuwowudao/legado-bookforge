@@ -41,6 +41,7 @@ from requests_legacy import (
     split_options,
 )
 from rule_context import (
+    InteractionRequired,
     ScriptFetchError,
     Session,
     Unsupported,
@@ -59,8 +60,12 @@ class Missing(Problem):
     """Required source fields are missing."""
 
 
-class SearchLimit(Problem):
-    """The search endpoint returned an explicit temporary quota notice."""
+class SiteLimit(Problem):
+    """A page returned an explicit temporary quota notice."""
+
+
+class ChapterUnavailable(Problem):
+    """A chapter was removed even though its page returned HTTP 200."""
 
 
 def search_limit_notice(doc):
@@ -491,26 +496,37 @@ def extract_content(doc, parsed):
     return check_content(content)
 
 
+def check_notice(message, *, chapter):
+    """Match the whole notice, never isolated keywords in a story or a footer."""
+    if len(message) > 300:
+        return
+    message = re.sub(r"\s+", "", message).rstrip("！!。.")
+    if re.fullmatch(r"(?i)accessdenied|forbidden|未授权|禁止访问|拒绝访问|访问被拒绝|网站维护中", message):
+        raise Problem("站点拒绝访问或暂时不可用")
+    if re.fullmatch(r"(?:访问|请求)(?:过于|太)?频繁(?:[，,。]?请稍后(?:重试|再试))?", message):
+        raise SiteLimit("网站提示访问过于频繁，请稍后再试")
+    if re.fullmatch(r"请(?:先)?(?:输入验证码|完成(?:安全|人机)验证)", message):
+        raise InteractionRequired("网站要求人机验证")
+    if re.fullmatch(
+        r"(?:请先?登录|(?:本章|该章节|此章节)(?:需|需要)(?:登录|解锁|订阅|购买))"
+        r"|(?:本章|该章节|此章节)?(?:请先?|需(?:要)?)?(?:登录|购买|订阅|解锁)(?:本章|该章节|此章节)?"
+        r"[，,]?(?:后|再|才可|才能|方可|后方可|后可)(?:继续)?(?:阅读|查看)(?:全文|正文|本章内容|本章节|本章)?",
+        message,
+    ):
+        raise InteractionRequired("网站要求登录或购买后阅读")
+    if chapter and re.fullmatch(r"[该此本]章节?(?:已被删除|已删除|不存在|已下架)", message):
+        raise ChapterUnavailable("网站提示该章节已删除或不存在")
+
+
 def check_content(text):
     text = text.strip()
-    if re.fullmatch(
-        r"(?:access denied|forbidden|未授权|禁止访问|拒绝访问|访问被拒绝)[！!。.]?",
-        text,
-        re.IGNORECASE,
-    ):
-        raise Problem("站点拒绝访问，未取得正文")
+    check_notice(text, chapter=True)
     if re.fullmatch(
         r"(?:点击催更[(（]当前[:：][0-9]+人正在催更[)）])?"
         r"上(?:一)?(?:页|章)(?:返回)?目录下(?:一)?(?:页|章)",
         re.sub(r"\s+", "", text),
     ):
         raise Unsupported("只提取到章节导航，请在阅读内复核")
-    if re.fullmatch(
-        r"(?:请先?|需要)?(?:登录|购买|订阅|解锁)(?:本章|该章节|此章节)?"
-        r"(?:后|才可|方可|后方可|后可)(?:继续)?(?:阅读|查看)(?:全文|正文|本章内容|本章节|本章)?[！!。.]?",
-        re.sub(r"\s+", "", text),
-    ):
-        raise Unsupported("首章只返回登录或购买提示，请在阅读内核对")
     return text
 
 
@@ -813,9 +829,9 @@ def execute(source, key, read, ctx, opts):
             title = page[1].title
             if title and re.fullmatch(r"(?i)(登录|用户登录|请先登录|登录验证|验证码|安全验证|sign in|log in)(?:\s*[-_|].*)?",
                                       title.get_text(strip=True)):
-                raise Unsupported("网站要求登录或验证")
+                raise InteractionRequired("网站要求登录或验证")
         if stage == 0 and mode == "搜索" and search_limit_notice(page[1]):
-            raise SearchLimit("网站提示搜索次数已耗尽，请稍后重试")
+            raise SiteLimit("网站提示搜索次数已耗尽，请稍后重试")
         try:
             result, note = apply_stage(stage, page, parsed, kind, ctx, source)
         except Mismatch as exc:
@@ -825,9 +841,8 @@ def execute(source, key, read, ctx, opts):
             if len(plain) < 300:
                 message = re.sub(r"\s+", "", plain)
                 if re.search(r"请先登录|登录后(?:才可|方可|可)?(?:继续)?(?:阅读|查看)|请完成(?:安全|人机)验证|请输入验证码", message):
-                    raise Unsupported("网站要求登录或验证") from None
-                if re.fullmatch(r"(?i)(?:accessdenied|forbidden|拒绝访问|网站维护中|访问过于频繁)[。!！]?", message):
-                    raise Problem("站点拒绝访问或暂时不可用") from None
+                    raise InteractionRequired("网站要求登录或验证") from None
+                check_notice(message, chapter=stage == 3)
             # Keep the visible sample only inside this call. Identical placeholder
             # pages served at two URLs do not count as independent observations.
             ctx["sample"] = plain.strip()
@@ -851,7 +866,7 @@ def execute(source, key, read, ctx, opts):
             ctx["chapter"], url = result
             scope.env["chapter"].update(title=ctx["chapter"], url=url)
             if scope.env["chapter"].get("vip"):
-                raise Unsupported("首章需要订阅或登录，未请求受限章节")
+                raise InteractionRequired("首章需要订阅或登录，未请求受限章节")
         prev, reason = ctx["changes"].get(group, ("", ""))
         ctx["steps"].append(
             {
@@ -871,8 +886,12 @@ def diagnose(exc, error):
         return "network", "dns"
     if isinstance(exc, FetchTimeout):
         return "network", "timeout"
-    if isinstance(exc, SearchLimit):
+    if isinstance(exc, SiteLimit):
         return "site", "quota"
+    if isinstance(exc, InteractionRequired):
+        return "auth", "interaction"
+    if isinstance(exc, ChapterUnavailable):
+        return "site", "chapter_unavailable"
     if isinstance(exc, Missing):
         return "rule", "missing"
     if isinstance(exc, Mismatch):
@@ -920,8 +939,11 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             status, tag = "unsupported", "暂不支持"
         elif isinstance(exc, FetchTimeout):
             status, tag = "failed", "校验超时"
-        elif isinstance(exc, SearchLimit):
+        elif isinstance(exc, SiteLimit):
             status, tag = "failed", "站点限流"
+        elif isinstance(exc, ChapterUnavailable):
+            status, tag = "failed", "章节不可用"
+            ctx["missing_chapter"] = True
         elif isinstance(exc, (Missing, Mismatch)):
             status = "failed"
             tag = (
@@ -990,7 +1012,7 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
                            skip_book=None if chapter else address)
             action = "换章" if chapter else "换书"
             first = {"stage": ctx["steps"][-1]["stage"], "reasonCode": ctx["reasonCode"]}
-            if ctx.get("missing_chapter"):
+            if ctx["reasonCode"] == "http_404":
                 first["httpStatus"] = 404
             if other["status"] == "passed" and not other.get("linkOnly"):
                 other.update(resampled=True, sampleKind=sample, firstSample=first)
@@ -998,7 +1020,8 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
                 other.pop("_page", None)
                 other.pop("_sample", None)
                 return other
-            if other.get("fault") in ("auth", "network", "site", "engine") and other.get("reasonCode") != "http_404":
+            if (other.get("fault") in ("auth", "network", "site", "engine")
+                    and other.get("reasonCode") not in ("http_404", "chapter_unavailable")):
                 other["firstSample"] = first
                 other.pop("_page", None)
                 other.pop("_sample", None)

@@ -175,6 +175,8 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
       [/内网|保留地址/, "非公开地址"],
       [/域名解析|无可用公网地址|系统未提供公网地址/, "域名解析"],
       [/人机验证|验证码/, "人机验证"],
+      [/该章节已删除或不存在/, "章节不可用"],
+      [/访问过于频繁|搜索次数已耗尽/, "站点限流"],
       [/订阅|登录|注册|账户/, "账号或订阅限制"],
       [/超长|过长|超过.*上限|超过.*MB/, "超出大小或调用限制"],
       [/脚本进程|系统 WebView|沙箱/, "系统脚本沙箱"],
@@ -191,7 +193,7 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
   };
   const allow = (s, values) => values.includes(s) ? s : undefined;
   const fault = s => allow(s, ["network", "site", "auth", "engine", "rule", "unknown"]);
-  const reason = s => typeof s === "string" && /^(dns|timeout|quota|refused|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
+  const reason = s => typeof s === "string" && /^(dns|timeout|quota|refused|chapter_unavailable|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
   const network = events => (events || []).slice(0, 240).map(e => ({
     类型: allow(e.kind, ["dns", "request"]),
     入口: stage(e.mode), 阶段: stage(e.stage),
