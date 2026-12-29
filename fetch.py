@@ -21,8 +21,12 @@ class Problem(ValueError):
 
 
 class HTTPStatusProblem(Problem):
-    def __init__(self, status):
+    def __init__(self, status, *, gateway=False):
         self.status = status
+        self.gateway = gateway
+        if gateway:
+            super().__init__(f"网关未能连接上游（HTTP {status}），请检查当前网络或代理后复测")
+            return
         super().__init__(f"网站返回 HTTP {status}，请检查链接或稍后重试")
 
 
@@ -631,6 +635,15 @@ def _download_at(request, end, p, proxy, ip, *, tunnel=False):
                 )
                 return Request(dest, body, headers, script_text=request.script_text), None
             if r.status != 200:
+                # A forwarding gateway may have received no HTTP response at
+                # all from the origin. Preserve the status but not its payload.
+                if (r.status == 503 and r.headers.get("server", "").lower() == "envoy"
+                        and r.headers.get("content-type", "").lower().startswith("text/plain")
+                        and not r.headers.get("content-encoding")
+                        and re.fullmatch(r"[1-9]\d{0,2}", r.headers.get("content-length", ""))):
+                    marker = b"upstream connect error or disconnect/reset before headers."
+                    if r.read(len(marker), decode_content=False) == marker:
+                        raise HTTPStatusProblem(r.status, gateway=True)
                 raise HTTPStatusProblem(r.status)
             ctype = r.headers.get("content-type", "")
             mime = ctype.partition(";")[0].strip().lower()

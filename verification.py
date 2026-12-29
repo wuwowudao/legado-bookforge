@@ -930,6 +930,8 @@ def diagnose(exc, error):
         return "rule", "missing"
     if isinstance(exc, Mismatch):
         return "unknown", "single_sample"
+    if "网关未能连接上游（HTTP 503）" in error:
+        return "network", "connection"
     code = re.search(r"HTTP (\d{3})", error)
     if code:
         return ("auth" if code[1] in ("401", "407") else "site"), "http_" + code[1]

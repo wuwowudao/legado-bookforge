@@ -166,3 +166,25 @@ class DirectRegression(unittest.TestCase):
         self.assertEqual(make_request(raw, "搜索").method, "POST")
         with self.assertRaises(Unsupported):
             make_request(raw.replace("searchkey=", "extra=1&searchkey="), "搜索")
+
+    def test_upstream_failure_is_network_even_inside_ajax(self):
+        with patch("fetch.urllib3.HTTPSConnectionPool") as conn:
+            failed = response("", "text/plain", 503)
+            failed.headers.update({"server": "envoy", "content-length": "98"})
+            failed.read.return_value = b"upstream connect error or disconnect/reset before headers."
+            conn.return_value.request.return_value = failed
+            for entry in ("/find", "@js:java.ajax(baseUrl)"):
+                src = dict(self.source, searchUrl=entry, exploreUrl="精选::/list")
+                result = verify(src, options={"independent": True})
+                self.assertEqual(result["faults"], ["network"], result)
+                self.assertEqual(result["connectionCount"], 1)
+                self.assertEqual(result["networkEvents"][-1]["code"], 503)
+                self.assertNotIn("upstream", str(result))
+                self.assertIn("HTTP 503", result["error"])
+            failed.read.return_value = b"maintenance"
+            result = verify(self.source, options={"independent": True})
+            self.assertEqual(result["faults"], ["site"])
+            failed.read.reset_mock()
+            failed.headers["content-length"] = "2000000"
+            verify(self.source, options={"independent": True})
+            failed.read.assert_not_called()
