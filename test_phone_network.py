@@ -29,6 +29,7 @@ class CurrentNetworkTest(unittest.TestCase):
             self.addCleanup(scope.stop)
         self.system = self.hook("socket.getaddrinfo", records("0.0.0.0"))
         self.phone = self.hook("_phone_addresses", (PUBLIC,))
+        self.primary = self.hook("_phone_primary_dns", ())
         self.external = self.hook("_query_public_dns", ())
         self.site = self.hook("_download_at", None)
         self.site.side_effect = self.serve
@@ -74,6 +75,7 @@ class CurrentNetworkTest(unittest.TestCase):
         self.assertEqual(result["dnsRecovery"], ["手机网络重新解析成功"])
         self.phone.assert_called_once()
         self.assertEqual(self.phone.call_args.args[0], HOST)
+        self.primary.assert_not_called()
         self.external.assert_not_called()
         self.assertEqual(self.system.call_count, 1)
 
@@ -81,6 +83,7 @@ class CurrentNetworkTest(unittest.TestCase):
         self.system.return_value = records(PUBLIC)
         self.assertEqual(self.check(publicDns=True)["status"], "passed")
         self.phone.assert_not_called()
+        self.primary.assert_not_called()
         self.external.assert_not_called()
 
     def test_system_lookup_error_still_checks_phone_before_public_dns(self):
@@ -88,6 +91,7 @@ class CurrentNetworkTest(unittest.TestCase):
         result = self.check(publicDns=True)
         self.assertEqual(result["status"], "passed")
         self.phone.assert_called_once()
+        self.primary.assert_not_called()
         self.external.assert_not_called()
 
     def test_bad_network_is_one_cause_and_can_recover_on_next_check(self):
@@ -107,6 +111,7 @@ class CurrentNetworkTest(unittest.TestCase):
         self.assertNotIn("发现未完成", blocked["error"])
         self.phone.assert_called_once()
         self.site.assert_not_called()
+        self.primary.assert_not_called()
         self.external.assert_not_called()
         self.phone.return_value = (PUBLIC,)
         self.assertEqual(self.check()["status"], "passed")
@@ -148,6 +153,7 @@ class CurrentNetworkTest(unittest.TestCase):
                 Reader()("https://" + host + "/")
         self.phone.assert_not_called()
         self.site.assert_not_called()
+        self.primary.assert_not_called()
         self.external.assert_not_called()
 
     def test_refresh_does_not_send_post_twice_or_disclose_parameters(self):
@@ -161,7 +167,26 @@ class CurrentNetworkTest(unittest.TestCase):
         self.assertEqual(self.external.call_args.args[0], HOST)
         self.site.assert_called_once()
         self.assertEqual(self.site.call_args.args[0].body, b"secret")
-        self.assertEqual(reader.addresses.recovery, ["公网 DNS 复查成功"])
+        self.assertEqual(reader.addresses.recovery, ["备用 DNS 223.5.5.5 复查成功"])
+
+    def test_primary_can_recover_without_secondary(self):
+        self.phone.return_value = ()
+        self.primary.return_value = (PUBLIC,)
+        result = self.check(publicDns=True)
+        self.assertEqual(result["dnsRecovery"], ["备用 DNS 119.29.29.29 复查成功"])
+        self.assertEqual(result["status"], "passed")
+        self.primary.assert_called_once()
+        self.external.assert_not_called()
+
+    def test_non_public_primary_uses_secondary_in_order(self):
+        calls = []
+        self.phone.side_effect = lambda *args: calls.append("phone") or ()
+        self.primary.side_effect = lambda *args: calls.append("first") or ("127.0.0.1",)
+        self.external.side_effect = lambda *args: calls.append("second") or (PUBLIC,)
+        result = self.check(publicDns=True)
+        self.assertEqual(calls, ["phone", "first", "second"])
+        self.assertEqual(result["completedSteps"], 8)
+        self.assertEqual(result["dnsRecovery"], ["备用 DNS 223.5.5.5 复查成功"])
 
     def test_offline_preflight_does_not_resolve(self):
         verify(
@@ -171,6 +196,7 @@ class CurrentNetworkTest(unittest.TestCase):
         )
         self.phone.assert_not_called()
         self.system.assert_not_called()
+        self.primary.assert_not_called()
         self.external.assert_not_called()
 
     def test_proxy_does_not_use_pinned_recovery(self):

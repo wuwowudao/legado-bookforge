@@ -126,6 +126,7 @@ def pinned_fixture(request, end, parsed, proxy, ip):
     return request.url, pages[request.url]
 
 with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch._phone_primary_dns", return_value=()), \
         patch("fetch._phone_addresses", return_value=()), \
         patch("fetch.socket.getaddrinfo", return_value=[(2,1,6,"",("0.0.0.0",0))]), \
         patch("fetch._query_public_dns", side_effect=resolve_again) as public, \
@@ -161,3 +162,32 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
     assert phone.call_count == 3 and len(blocked["steps"]) == 2
     send.assert_not_called()
     public.assert_not_called()
+
+# Validate the actual DNS message parser without sending a domain off-device.
+import dns.message
+import dns.rrset
+from phone_dns import PRIMARY
+
+def dns_fixture(query, address, timeout, **kwargs):
+    assert address == PRIMARY == "119.29.29.29" and 0 < timeout <= 1.5
+    assert str(query.question[0].name) == "books.example.org."
+    response = dns.message.make_response(query)
+    response.answer.append(dns.rrset.from_text("books.example.org.", 60, "IN", "CNAME", "node.example.org."))
+    response.answer.append(dns.rrset.from_text("node.example.org.", 60, "IN", "A", "10.0.0.5", "93.184.216.34"))
+    return dns.message.from_wire(response.to_wire())
+
+with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
+        patch("fetch.socket.getaddrinfo", return_value=[(2,1,6,"",("0.0.0.0",0))]), \
+        patch("fetch._phone_addresses", return_value=()), \
+        patch("dns.query.udp", side_effect=dns_fixture) as primary, \
+        patch("fetch._query_public_dns", side_effect=AssertionError) as secondary, \
+        patch("fetch._download_at", side_effect=pinned_fixture):
+    off = json.loads(native_direct(json.dumps(two), ""))
+    assert off["networkOnly"]
+    primary.assert_not_called()
+    on = json.loads(native_direct(json.dumps(two), "", True))
+    assert on["status"] == "passed" and len(on["steps"]) == 8, on
+    assert on["dnsRecovery"] == ["备用 DNS 119.29.29.29 复查成功"]
+    primary.assert_called_once()
+    secondary.assert_not_called()

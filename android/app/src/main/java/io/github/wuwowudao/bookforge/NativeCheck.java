@@ -126,12 +126,12 @@ final class NativeCheck extends LinearLayout {
 
         publicDns = new CheckBox(activity);
         publicDns.setTag("nativeDns");
-        publicDns.setText("手机网络重查无结果时，再用阿里公共 DNS");
+        publicDns.setText("手机重查失败后用备用 DNS\n119.29.29.29（明文） → 223.5.5.5（HTTPS）");
         publicDns.setTextColor(muted);
         publicDns.setTextSize(12);
-        publicDns.setChecked(activity.getPreferences(0).getBoolean("publicDns", false));
+        publicDns.setChecked(activity.getPreferences(0).getBoolean("phoneDnsPair", false));
         publicDns.setOnCheckedChangeListener((button, checked) ->
-                activity.getPreferences(0).edit().putBoolean("publicDns", checked).apply());
+                activity.getPreferences(0).edit().putBoolean("phoneDnsPair", checked).apply());
         addView(publicDns);
         LinearLayout primary = bar();
         primary.setPadding(0,dp(7),0,0);

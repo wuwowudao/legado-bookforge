@@ -163,15 +163,18 @@ $("help").onclick = () =>
 const checks = Object.fromEntries(
   Array.from($("options").querySelectorAll("input"), (el) => [el.name, el]),
 );
-if (window.bookforgeRequest)
-  $("dnsNote").textContent = "直检使用手机当前网络，解析异常时自动重查。开启此项后，仍无结果才将域名发给阿里公共 DNS。";
+const dnsPreference = window.bookforgeRequest ? "bookforge.phoneDnsPair" : "bookforge.publicDns";
+if (window.bookforgeRequest) {
+  document.querySelector('label[for="publicDns"]').textContent = "备用 DNS";
+  $("dnsNote").textContent = "先用手机网络自动重查。开启后仍无结果时，依次向 119.29.29.29（明文）和 223.5.5.5（HTTPS）查询域名。";
+}
 // Explicit local preference. Imported sources and past tasks must not enable it.
 try {
-  $("publicDns").checked = localStorage.getItem("bookforge.publicDns") === "yes";
+  $("publicDns").checked = localStorage.getItem(dnsPreference) === "yes";
 } catch { /* No persistent permission in a restricted browser. */ }
 $("publicDns").onchange = () => {
   try {
-    localStorage.setItem("bookforge.publicDns", $("publicDns").checked ? "yes" : "no");
+    localStorage.setItem(dnsPreference, $("publicDns").checked ? "yes" : "no");
   } catch { /* Use the switch for the current session. */ }
 };
 function readSettings() {

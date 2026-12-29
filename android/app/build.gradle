@@ -42,6 +42,7 @@ chaquopy {
         pip {
             install "beautifulsoup4==4.15.0"
             install "urllib3==2.8.1"
+            install "dnspython==2.8.0"
             install "certifi==2026.11.20"
             install "regex==2024.9.11"
             // The Android libxml2 and libxslt wheels still require 4 KiB pages.

@@ -219,6 +219,15 @@ def _phone_addresses(host, end):
     return tuple(str(value) for value in values)
 
 
+def _phone_primary_dns(host, end):
+    # This optional resolver is bundled in the APK only.
+    try:
+        from phone_dns import lookup
+    except ImportError:
+        return ()
+    return lookup(host, end)
+
+
 def _checked_ips(values):
     checked = []
     for value in values:
@@ -253,15 +262,21 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=N
                     recovery.append("手机网络重新解析成功")
                 return fresh
         if dns_deadline is not None:
-            alternate = _checked_ips(_query_public_dns(host, dns_deadline))
-            if alternate:
-                if recovery is not None:
-                    recovery.append("公网 DNS 复查成功")
-                return alternate
+            providers = [("223.5.5.5", _query_public_dns)]
+            if phone:
+                providers.insert(0, ("119.29.29.29", _phone_primary_dns))
+            for server, query in providers:
+                if time.monotonic() >= dns_deadline:
+                    break
+                alternate = _checked_ips(query(host, dns_deadline))
+                if alternate:
+                    if recovery is not None:
+                        recovery.append(f"备用 DNS {server} 复查成功")
+                    return alternate
         if phone or dns_deadline is not None:
             method = "手机网络" if phone else "系统网络"
             if dns_deadline is not None:
-                method += "和公网 DNS"
+                method += "和备用 DNS"
             raise PublicAddressUnavailable(method + "复查后仍无可用公网地址，可换网后复测")
     if not addresses:
         raise PublicAddressUnavailable("域名解析失败，未取得可连接的公网地址")
