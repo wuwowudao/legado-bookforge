@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.1">正式版 v0.7.1</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.1/legado-bookforge-0.7.1.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.1/legado-bookforge-0.7.1.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.2">正式版 v0.7.2</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.2/legado-bookforge-0.7.2.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.2/legado-bookforge-0.7.2.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
@@ -52,7 +52,7 @@
 | 网络待复测、超时待复测 | 点 **检测当前网络**。恢复联网后点 **仅复测异常**。 |
 | 网站访问异常 | 查看 HTTP 状态。遇到限流或维护，稍后重试。 |
 | 需登录或验证 | 网站有访问条件。工坊不会代为登录或绕过验证。 |
-| 本次请求已达上限（主分支） | 搜索和发现共用 24 次请求。可分开勾选入口重测，结果只代表本次选择的入口。 |
+| 本次请求已达上限 | 搜索和发现共用 24 次请求。可分开勾选入口重测，结果只代表本次选择的入口。 |
 | 工坊兼容问题、暂无法判定 | 查看失败步骤，或在安卓端导出异常排查报告。 |
 | 书源规则异常 | 先看失败字段。可用时点 **修复并复检**，通过后才保留修改。 |
 | 未通过、未完成 | 打开旧任务时，点 **工坊直检** 更新结果。[了解兼容范围](docs/兼容性与客户端复检.md) |
@@ -60,7 +60,7 @@
 - **仅预检规则** 不访问网站。要验证书源能否打开，请点 **工坊直检**。
 - **导出报告** 可选全部、仅异常或当前筛选，含网址和检验详情。导入阅读请用 **导出书源** 生成的文件。
 
-**如何更新？** 先安装 v0.7.1 正式版。以后每天首次打开时会检查 GitHub 正式版。可在 **使用指南 → 检查更新** 手动检查或关闭自动检查。下载和安装需要确认。
+**如何更新？** 从 v0.7.1 起，正式版默认每隔 24 小时在打开应用时检查一次更新。可在 **使用指南 → 检查更新** 手动检查或关闭自动检查。下载和安装需要确认。
 
 **开代理后全都失败怎么办？** 点 **检测当前网络**。如果代理返回虚拟地址，了解域名查询的隐私说明后可开启 **备用 DNS** 并复测。点单条查看实际错误。「请求头」「正则替换」是用到的规则功能。
 
