@@ -581,6 +581,29 @@ RUNTIME = r"""
         Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}, java: {util: {ArrayList}}},
         console: {log: noop, warn: noop, error: noop, info: noop},
       });
+      // Discovery filters are local to this check. Keep methods out of
+      // enumeration and never persist a source's choices to disk.
+      let info;
+      if (host.infoMap) {
+        info = Object.assign(Object.create(null), host.infoMap);
+        Object.defineProperties(info, {
+          get: {value: key => key === undefined ? info : info[key]},
+          put: {value(key, value) {
+            const previous = info[key];
+            info[key] = value;
+            return previous;
+          }},
+          remove: {value(key) {
+            const previous = info[key];
+            delete info[key];
+            return previous;
+          }},
+          containsKey: {value: key => Object.prototype.propertyIsEnumerable.call(info, key)},
+          clear: {value: () => { for (const key of Object.keys(info)) delete info[key]; }},
+          save: {value: noop}, saveNow: {value: noop},
+        });
+        globalThis.infoMap = info;
+      }
       if (Array.isArray(input)) globalThis.result = host.rows ? collection(host.rows) : asList(input);
       env.chapter.isVip = ()=>Boolean(env.chapter.vip);
       env.book.getVariable = k=>get("book:"+k);
@@ -623,7 +646,9 @@ RUNTIME = r"""
       }
       if (pending) return toJSON({host: pending});
       try {
-        const out = toJSON([value ?? "", vars]);
+        const reply = [value ?? "", vars];
+        if (info) reply.push(info);
+        const out = toJSON(reply);
         return out.length > 1100000 ? toJSON({scriptError:"size"}) : out;
       } catch (_) {
         return toJSON({scriptError:"result"});

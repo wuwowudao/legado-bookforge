@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.3">正式版 v0.7.3</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.3/legado-bookforge-0.7.3.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.3/legado-bookforge-0.7.3.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.4">正式版 v0.7.4</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.4/legado-bookforge-0.7.4.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.4/legado-bookforge-0.7.4.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
@@ -29,6 +29,8 @@
 1. 打开 **书源检验**，选择 JSON 文件或点 **粘贴 JSON**。第一次可以复制[示例书源](example.json)的内容。
 2. 点 **工坊直检**，工坊会按勾选的项目联网检查，无需打开阅读。直检会替换当前筛选范围内所有页的旧结果。
 3. 点 **导出书源**。打开阅读，进入 **书源管理 → 本地导入**，选择刚导出的 JSON。
+
+如果旧报告的 **发现** 步骤提示「脚本引用了未定义的变量或函数」，升级到 v0.7.4 后点 **仅复测异常**。新版支持读取和保存本次检验中的分类筛选项。
 
 ### 怎样看检验结果
 
@@ -60,7 +62,7 @@
 - **仅预检规则** 不访问网站。要验证书源能否打开，请点 **工坊直检**。
 - **导出报告** 可选全部、仅异常或当前筛选，含网址和检验详情。导入阅读请用 **导出书源** 生成的文件。
 
-**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.3 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
+**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.4 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
 
 **开代理后全都失败怎么办？** 点 **检测当前网络**。如果代理返回虚拟地址，了解域名查询的隐私说明后可开启 **备用 DNS** 并复测。点单条查看实际错误。「请求头」「正则替换」是用到的规则功能。
 

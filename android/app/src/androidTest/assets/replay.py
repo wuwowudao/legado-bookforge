@@ -67,6 +67,18 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
     assert result["status"] == "passed" and len(result["steps"]) == 4, result
     assert "book" not in result and "key" not in result
     assert result["passedModes"] == ""
+
+    # Discovery state exists in the isolated JS worker on both Android entry points.
+    discovery = {**no_search, "exploreUrl": """@js:
+        infoMap["section"] = infoMap["section"] || "list";
+        infoMap.save();
+        JSON.stringify([{title:"分类", url:"/" + infoMap.get("section")}])"""}
+    with patch.dict(pages, {home + "list": pages[home]}):
+        result = run("check", source=discovery, options={"independent": True})
+        assert result["status"] == "passed" and result["completedSteps"] == 4, result
+        native = json.loads(native_direct(json.dumps(discovery), ""))
+        assert native["status"] == "passed" and len(native["steps"]) == 4, native
+
     with patch("mobile_engine.dispatch", return_value=json.dumps({
         "status": "failed", "branches": [
             {"mode": "搜索", "status": "passed"},

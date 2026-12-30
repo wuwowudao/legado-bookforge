@@ -54,6 +54,7 @@ class Session:
     chapter_posts: dict = field(default_factory=dict)
     child_selectors: dict = field(default_factory=dict)
     parent_selectors: tuple = ()
+    discovery_info: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.env.update(
@@ -1013,6 +1014,9 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
     # The worker replays the same snippet on a host call. Time and randomness
     # must stay stable across these passes or the next request never matches.
     host = {"clock": time.time_ns() // 1_000_000, "seed": secrets.randbits(32)}
+    if ctx.mode == "发现":
+        # Share filters with later URL calculations in this entry only.
+        host["infoMap"] = ctx.discovery_info
     if root is not None and re.search(
         r"\bresult\.(?:attr|ownText|text|select|html)\(", script
     ):
@@ -1107,9 +1111,16 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
                 feature("脚本附件不可用，尝试页面回退")
             continue
         try:
-            out, variables = reply
+            if "infoMap" in host:
+                out, variables, info = reply
+            else:
+                out, variables = reply
         except (TypeError, ValueError):
             raise Unsupported("隔离脚本执行失败、超时或依赖未实现的接口") from None
+        if "infoMap" in host and (
+            not isinstance(info, dict) or len(info) > 128 or len(json.dumps(info)) > 200000
+        ):
+            raise Unsupported("发现筛选项超出上限")
         if (
             not isinstance(variables, dict)
             or len(variables) > 128
@@ -1130,6 +1141,8 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
                 feature("搜索按规则复用已获取的页面")
             else:
                 raise optional_error
+        if "infoMap" in host:
+            ctx.discovery_info = info
         ctx.variables = variables
         return out
     raise Unsupported("脚本调用接口的次数超过上限")
