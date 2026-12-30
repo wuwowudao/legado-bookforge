@@ -505,7 +505,7 @@ RUNTIME = r"""
           return decodeURIComponent(String(s).replace(/../g, "%$&"));
         },
         getElement: k => collection(query("getElement", k)),
-        log: noop, toast: noop, longToast: noop,
+        log: noop, toast: noop, longToast: noop, reUiView: noop,
         encodeURI: (s, charset = "UTF-8") => call("encode", toJSON([String(s), charset])),
         encodeURIComponent,
         put,

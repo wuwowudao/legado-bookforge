@@ -156,6 +156,123 @@ class DirectRegression(unittest.TestCase):
         self.assertNotEqual(result["status"], "passed")
         self.assertEqual(len(paths), 1)
 
+    def test_public_search_keyword_in_query_with_a_fixed_form(self):
+        self.source["searchUrl"] = """@js:
+            "/api/search?keywords="+encodeURIComponent(key)+"&pageNo=1&pageSize=20,"
+              + JSON.stringify({method:"POST", body:"x=1"});
+        """
+        requests = []
+        def read(req):
+            requests.append(req)
+            url = req.url if isinstance(req, Request) else req
+            if "/api/search" in url:
+                return url, LIST
+            return url, DETAIL if url.endswith("/1") else '<p id="content">春天</p>'
+        result = verify(self.source, "春天", reader=read, options={"independent": True})
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual(result["completedSteps"], 4)
+        self.assertEqual(requests[0].body, b"x=1")
+        self.assertEqual(sum(isinstance(x, Request) and x.method == "POST" for x in requests), 1)
+
+    def test_query_keyword_does_not_authorize_other_forms_or_targets(self):
+        raw = HOME + 'api/search?keywords={{key}}&pageNo=1&pageSize=20,{"method":"POST","body":"x=1"}'
+        self.assertEqual(make_request(raw, "搜索", declared=True).body, b"x=1")
+        for target in (
+            raw.replace(HOME, "https://elsewhere.example.org/"),
+            raw.replace("https:", "http:"),
+            raw.replace("/api/search", "/api/login"),
+            raw.replace("keywords", "action"),
+            raw.replace("{{key}}", "different"),
+            raw.replace("pageNo=1", "pageNo=1&keywords=other"),
+            raw.replace("pageSize=20", "pageSize=20&token=private"),
+            raw.replace("pageSize=20", "pageSize=all"),
+            raw.replace("x=1", "x=1&action=login"),
+            raw.replace("x=1", "other=1"),
+            raw.replace('"method"', '"webView":true,"method"'),
+        ):
+            with self.subTest(target=target), self.assertRaises(Unsupported):
+                make_request(target, "搜索", declared=True)
+        with self.assertRaises(Unsupported):
+            make_request(raw, "发现", declared=True)
+        with self.assertRaises(Unsupported):
+            make_request(raw, "搜索")
+        self.ctx.env["key"] = "1"
+        with self.assertRaises(Unsupported):
+            make_request(raw.replace("{{key}}", "different"), "搜索", declared=True)
+
+    def test_discovery_first_page_only_for_a_declared_public_ranking(self):
+        entry = '/api/rankBookList?current=1&pindao=1&rankType=1&pageSize=20'
+        form = entry + ',{"method":"POST","body":"x=1"}'
+        self.source["exploreUrl"] = "排行::" + form
+        with patch("fetch.download", return_value=(HOME+"rank", LIST)) as send:
+            result = verify(self.source, options={
+                "independent": True, "search": False, "info": False,
+            })
+            self.assertEqual(result["status"], "passed", result)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[0].body, b"x=1")
+        for target in (
+            form.replace("current=1", "current=2"),
+            form.replace("pindao=1", "pindao=1&token=other"),
+            form.replace("rankType=1", "rankType=1&rankType=2"),
+            form.replace("x=1", "x=1&user=1"),
+            form.replace("rankBookList", "delete"),
+            "https://other.example.org" + form,
+        ):
+            with self.subTest(target=target), self.assertRaises(Unsupported):
+                make_request(target, "发现", declared=True)
+        with self.assertRaises(Unsupported):
+            make_request(form, "发现")
+        self.ctx.independent = False
+        with self.assertRaises(Unsupported):
+            make_request(form, "发现", declared=True)
+
+    def test_chapter_post_from_toc_script_is_preserved_and_never_downgraded(self):
+        import json
+        path = "/api/chapter/info?bookId=21&chapterId=32"
+        form = {"method": "POST", "body": "x=1",
+                "headers": {"Content-Type": "application/x-www-form-urlencoded"}}
+        def run(link, opts, vip=False):
+            chapter = {"title": "第一章", "url": link + "," + json.dumps(opts), "vip": vip}
+            self.source["ruleToc"] = {
+                "chapterList": "@js:" + json.dumps([chapter]), "chapterName": "$.title",
+                "chapterUrl": "$.url", "isVip": "$.vip",
+            }
+            self.source["ruleContent"]["content"] = "$.data.text"
+            with patch("fetch.download", side_effect=[
+                (HOME+"find", LIST), (HOME+"book", DETAIL),
+                (HOME+"chapter", '{"data":{"text":"春天来了。"}}'),
+            ]) as send:
+                result = verify(self.source, options={"independent": True})
+                return result, [c.args[0] for c in send.call_args_list]
+
+        result, sent = run(path, form)
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual([r.method for r in sent], ["GET", "GET", "POST"])
+        self.assertEqual(sent[-1].body, b"x=1")
+        self.assertEqual(sent[-1].url, HOME.rstrip("/") + path)
+        for link, opts in [
+            ("https://other.example.org"+path, form),
+            (path.replace("chapter/info", "login"), form),
+            (path+"&token=extra", form), (path+"&bookId=7", form),
+            (path.replace("21", "abc"), form),
+            (path, {**form, "body": "x=1&action=login"}),
+            (path, {**form, "headers": {"Authorization": "private"}}),
+            (path, {**form, "webView": True}),
+        ]:
+            with self.subTest(link=link, opts=opts):
+                result, sent = run(link, opts)
+                self.assertEqual(result["status"], "unsupported", result)
+                self.assertEqual(len(sent), 2)
+        result, sent = run(path, form, vip=True)
+        self.assertEqual(result["fault"], "auth")
+        self.assertEqual(len(sent), 2)
+
+    def test_discovery_ui_redraw_never_opens_an_interactive_page(self):
+        self.assertEqual(calculate('java.reUiView(true); "作品"'), "作品")
+        with self.assertRaises(Unsupported):
+            calculate("java.openUrl(baseUrl)")
+
     def test_search_form_only_after_observed_home_redirect(self):
         target = "https://new.example.org/"
         raw = target + 'search,{"method":"POST","body":"searchkey={{key}}"}'

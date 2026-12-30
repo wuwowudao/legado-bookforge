@@ -51,6 +51,7 @@ class Session:
     mode: str = ""
     entry_redirect: str = ""
     sampling_toc: bool = False
+    chapter_posts: dict = field(default_factory=dict)
     child_selectors: dict = field(default_factory=dict)
     parent_selectors: tuple = ()
 
@@ -262,6 +263,7 @@ def check_script(script, *, library=False):
             "openUrl",
             "open",
             "refreshExplore",
+            "reUiView",
             "aesBase64DecodeToString",
             "createSymmetricCrypto",
             "strToBytes",

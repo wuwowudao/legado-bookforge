@@ -150,7 +150,7 @@ from rule_context import Unsupported
 from fetch import _dns_answers
 token = current.set(Session(home, "春天", False))
 try:
-    assert calculate("source.getLoginHeaderMap() === null") is True
+    assert calculate("java.reUiView(); source.getLoginHeaderMap() === null") is True
     name_rule = parse('$.title@put:{"number":"$.id"}||$', True)
     assert value({"title": "春天", "id": "42"}, name_rule) == "春天"
     assert current.get().variables["number"] == "42"
@@ -242,6 +242,40 @@ with patch.object(Reader, "MAX_REQUESTS", 1), \
         assert "已用完 1 次请求" in record["error"]
     assert normal["requestCount"] == 1 and send.call_count == 2
     assert normal["branches"][0]["reasonCode"] == "request_limit"
+
+# Check both entry points and the first chapter using the packaged JS engine.
+# The book and chapter are deliberately shared between the two entry points.
+chapter_api = home + "api/chapter/info?bookId=21&chapterId=32"
+query_entries = {
+    **two,
+    "searchUrl": '/api/search?keywords={{key}}&pageNo=1&pageSize=20,{"method":"POST","body":"x=1"}',
+    "exploreUrl": '排行::/api/rankBookList?current=1&pindao=1&rankType=1&pageSize=20,{"method":"POST","body":"x=1"}',
+    "ruleBookInfo": {"name": "h1@text"},
+    "ruleToc": {
+        "chapterList": "@js:" + json.dumps([{
+            "title": "首章", "url": chapter_api + ',{"method":"POST","body":"x=1"}'
+        }]),
+        "chapterName": "$.title", "chapterUrl": "$.url",
+    },
+    "ruleContent": {"content": "$.data.text"},
+}
+
+def query_fixture(request, *args):
+    if request.url == home + "novel/1":
+        assert request.method == "GET"
+        return request.url, pages[request.url]
+    assert request.method == "POST" and request.body == b"x=1"
+    if request.url == chapter_api:
+        return request.url, '{"data":{"text":"春天来了。"}}'
+    assert request.url.startswith((home+"api/search?", home+"api/rankBookList?"))
+    return request.url, pages[home]
+
+with patch("fetch.download", side_effect=query_fixture) as send:
+    result = run("check", source=query_entries, key="春天", options={"independent": True})
+    assert result["status"] == "passed" and result["completedSteps"] == 8, result
+    assert sum(c.args[0].url == chapter_api for c in send.call_args_list) == 1
+    native = json.loads(native_direct(json.dumps(query_entries), "春天"))
+    assert native["status"] == "passed" and len(native["steps"]) == 8, native
 
 # Validate the actual DNS message parser without sending a domain off-device.
 import dns.message

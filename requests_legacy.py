@@ -2,7 +2,7 @@
 
 import json
 import re
-from urllib.parse import quote, quote_plus, unquote_plus, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote_plus, urljoin, urlsplit
 
 import pyjson5
 
@@ -148,10 +148,55 @@ def encode_form(raw, charset, static):
     return "&".join(out).encode("ascii")
 
 
+def _public_query_form(url, base, mode, key):
+    """The first page of a read-only API with a fixed placeholder body."""
+    target = urlsplit(url)
+    if target.scheme != "https" or target[:2] != urlsplit(base)[:2]:
+        return False
+    if mode == "搜索" and target.path == "/api/search" and key.strip():
+        expected = {"keywords": key, "pageNo": "1"}
+    elif mode == "发现" and target.path == "/api/rankBookList":
+        expected = {"current": "1", "pindao": "1", "rankType": "1"}
+    else:
+        return False
+    try:
+        fields = dict(parse_qsl(target.query, keep_blank_values=True, strict_parsing=True,
+                                errors="strict", max_num_fields=len(expected) + 1))
+    except ValueError:
+        return False
+    # Together with max_num_fields, equality rules out duplicates and extra actions.
+    size = fields.pop("pageSize", "")
+    return fields == expected and bool(re.fullmatch(r"[1-9][0-9]?|100", size))
+
+
+def public_chapter_post(url, base, options):
+    """Accept a data-only link. Never evaluate a script or template from a page."""
+    target = urlsplit(url)
+    if (target.scheme != "https" or target[:2] != urlsplit(base)[:2]
+            or target.path != "/api/chapter/info"
+            or options.keys() - {"method", "body", "headers"} or options.get("body") != "x=1"):
+        return False
+    fields = options.get("headers", {})
+    if not isinstance(fields, dict) or fields.keys() - {"Content-Type"}:
+        return False
+    mime = fields.get("Content-Type", "application/x-www-form-urlencoded")
+    if not isinstance(mime, str) or not re.fullmatch(
+            r"application/x-www-form-urlencoded(?:;\s*charset=utf-8)?", mime, re.I):
+        return False
+    try:
+        ids = dict(parse_qsl(target.query, keep_blank_values=True, strict_parsing=True,
+                             errors="strict", max_num_fields=2))
+    except ValueError:
+        return False
+    return (ids.keys() == {"bookId", "chapterId"}
+            and all(re.fullmatch("[0-9]{1,20}", value) for value in ids.values()))
+
+
 def make_request(raw, mode, *, declared=False):
     ctx = current.get()
     base = ctx.base
-    search_entry = declared and mode == "搜索" and ctx.independent
+    direct_entry = declared and ctx.independent
+    search_entry = direct_entry and mode == "搜索"
     declared = (
         declared
         and raw.startswith(("http://", "https://"))
@@ -291,18 +336,19 @@ def make_request(raw, mode, *, declared=False):
                 probe = expand(str(data), static=ctx.static)
             except Problem:
                 probe = str(data)
-            if (
-                mode != "搜索"
-                or not same_host
-                or (
-                    key
-                    and key not in probe
-                    and quote(key) not in probe
-                    and quote_plus(key) not in probe
-                    and "{{key" not in str(data)
-                )
-            ):
-                raise Unsupported("仅支持同站、包含关键词的搜索 POST")
+            if (direct_entry and not use_webview and data == "x=1"
+                    and h.keys() <= {"Content-Type"} and _public_query_form(url, base, mode, key)):
+                feature("从网址核对搜索词" if mode == "搜索" else "公开排行首页")
+            elif mode != "搜索":
+                raise Unsupported("无法核对公开发现表单，未发送 POST")
+            elif data == "x=1":
+                # A one-character term such as "1" cannot validate a placeholder.
+                raise Unsupported("无法在网址中核对搜索词和分页参数，未发送 POST")
+            elif not same_host:
+                raise Unsupported("无法核对搜索表单与书源站点，未发送 POST")
+            elif (key and key not in probe and quote(key) not in probe
+                    and quote_plus(key) not in probe and "{{key" not in str(data)):
+                raise Unsupported("无法在搜索表单中核对关键词，未发送 POST")
             if re.search(
                 r"(?i)(?:^|/)(?:delete|login|logout|register|upload|admin|submit|update|pay|order)(?:[./]|$)",
                 urlsplit(url).path,

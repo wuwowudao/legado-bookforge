@@ -38,6 +38,7 @@ from requests_legacy import (
     decode_rules,
     headers,
     make_request,
+    public_chapter_post,
     script_value,
     split_options,
 )
@@ -231,7 +232,7 @@ def prepare(source, key, mode):
     current.get().env["baseUrl"] = current.get().base
     if len(key) > 250:
         raise Problem("请使用不超过 250 字的关键词")
-    return group, make_request(url, mode, declared=mode == "搜索"), key
+    return group, make_request(url, mode, declared=True), key
 
 
 BOOK = ("bookList", "name", "bookUrl")
@@ -259,8 +260,15 @@ def links(page, rule, names, single=True, *, skip_book=None):
         if not name:
             continue
         href = value(row, rule[names[2]]) if names[2] in rule else ""
+        post = None
         if href:
-            # 少数书源把请求选项写在链接结果里，地址本身在前面。
+            # Keep the URL as the chapter identity, even when the TOC
+            # script declares a POST. Check the selected chapter before I/O.
+            if (names == TOC and session and session.independent and LINK_OPTIONS.search(href)
+                    and re.search(r"(?i)\bPOST\b", href)):
+                _, options = split_options(href)
+                if str(options.get("method", "")).upper() == "POST":
+                    post = options
             href = strip_link_options(href)
             if href.startswith(r"\/"):
                 # A location.href string extracted from an onclick attribute.
@@ -284,6 +292,12 @@ def links(page, rule, names, single=True, *, skip_book=None):
         address = clean(urljoin(base, href)) if href else base
         if skip_book and address == skip_book:
             continue
+        if post is not None:
+            listing = rule["chapterList"]
+            session.chapter_posts[address] = (
+                listing[0] == "js" and "POST" in listing[2] and "x=1" in listing[2]
+                and public_chapter_post(address, session.base, post)
+            )
         result.append((name, address))
         # A second chapter URL is only needed by Legado's multi-page reader.
         if single:
@@ -340,8 +354,9 @@ def compile_rules(source, listing, ctx, opts):
                 continue
             parsed[k] = parse(raw, k not in ("bookList", "chapterList", "init"))
         if stage == 2:
-            if "chapter.isVip(" in str(source.get("ruleContent", {})) and rule.get(
-                "isVip"
+            if rule.get("isVip") and (
+                "chapter.isVip(" in str(source.get("ruleContent", {}))
+                or (opts["independent"] and "POST" in string(rule, "chapterList"))
             ):
                 parsed["isVip"] = parse(string(rule, "isVip"), True)
             update = string(rule, "preUpdateJs")
@@ -836,6 +851,11 @@ def execute(source, key, read, ctx, opts):
                 parsed["preUpdateJs"] + "\n;book.variable"
             )
         target = url if isinstance(url, Request) else Request(url)
+        if stage == 3 and "content" in parsed and target.url in scope.chapter_posts:
+            if not scope.chapter_posts[target.url]:
+                raise Unsupported("无法核对公开章节表单，未发送 POST")
+            target = Request(target.url, b"x=1", (("Content-Type", "application/x-www-form-urlencoded"),))
+            feature("公开章节表单")
         if target.method == "POST":
             ctx["hasPost"] = True
         if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:
