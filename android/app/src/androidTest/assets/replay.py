@@ -150,6 +150,10 @@ from rule_context import Unsupported
 from fetch import _dns_answers
 token = current.set(Session(home, "春天", False))
 try:
+    assert calculate("source.getLoginHeaderMap() === null") is True
+    name_rule = parse('$.title@put:{"number":"$.id"}||$', True)
+    assert value({"title": "春天", "id": "42"}, name_rule) == "春天"
+    assert current.get().variables["number"] == "42"
     assert calculate("java.get('key') + ':' + java.get('page')") == "春天:1"
     assert calculate("JSON.parse(result).name", '\ufeff{"name":"春天"}') == "春天"
     assert calculate("""

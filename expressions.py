@@ -582,19 +582,16 @@ def parse(raw, field=False, depth=0):
         ):
             raise Unsupported("正则列表过长")
         return ("rows", [compile_regex(p) for p in patterns])
-    if (
-        "@put:{" in raw
-        and not raw.startswith("@put:")
-        and not re.search("@js:|<js>", raw, re.IGNORECASE)
-    ):
-        prefix, pos, put = raw.partition("@put:")
-        return sub(pos + put + prefix)
-    if raw.startswith("@put:"):
+    # Remove only the assignment. Moving the prefix behind the remainder
+    # changes the order of alternatives and can join two JSON paths.
+    put_at = 0 if raw.startswith("@put:") else raw.find("@put:{")
+    if put_at == 0 or (put_at > 0 and not re.search("@js:|<js>", raw, re.IGNORECASE)):
+        definition = raw[put_at + 5:]
         try:
-            obj, idx = json.JSONDecoder().raw_decode(raw[5:])
+            obj, idx = json.JSONDecoder().raw_decode(definition)
         except ValueError:
-            idx = raw.find("}") - 4
-            text = raw[5 : 5 + idx]
+            idx = definition.find("}") + 1
+            text = definition[:idx]
             text = re.sub(r"(:\s*)(\$[.\w\[\]*]+)(?=[,}])", r'\1"\2"', text)
             text = re.sub(r"(:\s*)([a-zA-Z_][\w.]*)(?=\s*[,}])", r'\1"\2"', text)
             obj = loose_object(text)
@@ -605,7 +602,7 @@ def parse(raw, field=False, depth=0):
         ):
             raise Unsupported("变量定义格式错误")
         feature("变量")
-        tail = raw[5 + idx :].strip()
+        tail = (raw[:put_at] + definition[idx:]).strip()
         return (
             "put",
             {k: sub(v, True) for k, v in obj.items()},

@@ -38,7 +38,8 @@ RUNTIME = r"""
           // The direct checker has no account store. Public rules can read
           // an empty, transient map without receiving credentials or cookies.
           getLoginInfoMap: () => new HashMap(),
-          getLoginHeader: () => null, header: env.safeHeaders, putVariable: v => put("_source", v),
+          getLoginHeader: () => null, getLoginHeaderMap: () => null,
+          header: env.safeHeaders, putVariable: v => put("_source", v),
           bookSourceName: env.bookSourceName ?? "", bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
 

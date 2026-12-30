@@ -302,6 +302,7 @@ def check_script(script, *, library=False):
             "getKey",
             "key",
             "getLoginHeader",
+            "getLoginHeaderMap",
             "getLoginInfoMap",
             "getVariable",
             "setVariable",

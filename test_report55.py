@@ -203,6 +203,39 @@ class DirectRegression(unittest.TestCase):
             [[1, 2, 3]].map(([a, b, c]) => text)[0]
         """), "list.forEach([a,b,c]=>a)")
 
+    def test_inline_put_preserves_the_primary_field_and_fallback_order(self):
+        row = {"title": "春天", "label": "备用", "id": "42"}
+        rule = parse('$.title@put:{"number":"$.id"}||$.label', True)
+        self.assertEqual(evaluate(row, rule), ["春天"])
+        self.assertEqual(self.ctx.variables["number"], "42")
+        self.assertEqual(evaluate({"label": "备用", "id": "7"}, rule), ["备用"])
+        self.assertEqual(self.ctx.variables["number"], "7")
+        self.assertEqual(evaluate(row, parse('$.title@put:{"number":"$.id"}||$', True)), ["春天"])
+
+    def test_inline_put_supports_loose_keys_and_multiple_assignments(self):
+        row = {"title": "春天", "author": "甲", "id": "42"}
+        rule = parse('$.title@put:{n:$.id}&&$.author@put:{"who":"$.author"}', True)
+        self.assertEqual(evaluate(row, rule), ["春天", "甲"])
+        self.assertEqual((self.ctx.variables["n"], self.ctx.variables["who"]), ("42", "甲"))
+        script = parse("""@js:'@put:{"bad":"$.id"}'""", True)
+        self.assertEqual(evaluate(row, script), ['@put:{"bad":"$.id"}'])
+        self.assertNotIn("bad", self.ctx.variables)
+
+    def test_inline_put_keeps_the_replacement_after_the_selector(self):
+        page = BeautifulSoup('<a href="/story">春天[连载]</a>', "html.parser")
+        rule = parse(r'a@text@put:{url:"a@href"}##\[.+?\]', True)
+        self.assertEqual(evaluate(page, rule), ["春天"])
+        self.assertEqual(self.ctx.variables["url"], "/story")
+
+    def test_anonymous_login_header_map_stays_null_and_cannot_be_written(self):
+        self.ctx.source_headers = {"Accept": "text/html"}
+        self.assertEqual(calculate("""
+            const headers = source.getLoginHeaderMap();
+            headers == null ? "guest" : "account"
+        """), "guest")
+        with self.assertRaises(Unsupported):
+            calculate('source.putLoginHeader("{}")')
+
     def test_public_source_sees_only_fresh_empty_login_info(self):
         self.assertEqual(calculate("""
             const options = source.getLoginInfoMap();
