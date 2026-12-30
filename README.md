@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.2">正式版 v0.7.2</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.2/legado-bookforge-0.7.2.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.2/legado-bookforge-0.7.2.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.3">正式版 v0.7.3</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.3/legado-bookforge-0.7.3.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.3/legado-bookforge-0.7.3.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@
 - **仅预检规则** 不访问网站。要验证书源能否打开，请点 **工坊直检**。
 - **导出报告** 可选全部、仅异常或当前筛选，含网址和检验详情。导入阅读请用 **导出书源** 生成的文件。
 
-**如何更新？** 从 v0.7.1 起，正式版默认每隔 24 小时在打开应用时检查一次更新。可在 **使用指南 → 检查更新** 手动检查或关闭自动检查。下载和安装需要确认。
+**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.3 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
 
 **开代理后全都失败怎么办？** 点 **检测当前网络**。如果代理返回虚拟地址，了解域名查询的隐私说明后可开启 **备用 DNS** 并复测。点单条查看实际错误。「请求头」「正则替换」是用到的规则功能。
 
