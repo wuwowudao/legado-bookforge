@@ -53,6 +53,42 @@ class MobileNetwork(unittest.TestCase):
     def read(self, req):
         return fetch.download(req, time.monotonic() + 30, self.addresses)
 
+    @patch("fetch.urllib3.HTTPSConnectionPool")
+    def test_catalog_get_has_time_to_read_but_respects_source_deadline(self, pool):
+        book = fetch.AddressBook()
+        book.update(self.addresses)
+        pool.return_value.request.return_value = response("<p>chapter</p>")
+        for stage, request, expected in [
+            ("目录", Request(HOME), 25),
+            ("搜索", Request(HOME), 10),
+            ("详情", Request(HOME), 10),
+            ("正文", Request(HOME), 10),
+            ("目录", Request(HOME, script_text=True), 10),
+            ("目录", Request(HOME, b"x=1"), 10),
+        ]:
+            with self.subTest(stage=stage, request=request):
+                book.stage = stage
+                fetch.download(request, time.monotonic() + 60, book)
+                timeout = pool.return_value.request.call_args.kwargs["timeout"]
+                self.assertEqual(timeout.total, expected)
+                self.assertEqual(timeout.connect_timeout, 4)
+        book.stage = "目录"
+        fetch.download(Request(HOME), time.monotonic() + 3, book)
+        self.assertLessEqual(pool.return_value.request.call_args.kwargs["timeout"].total, 3)
+
+    @patch("fetch.urllib3.ProxyManager")
+    @patch("fetch._proxy_for", return_value=("http://proxy.example.org", False))
+    def test_slow_catalog_via_proxy_uses_one_attempt(self, route, proxy):
+        book = fetch.AddressBook()
+        book.update(self.addresses)
+        book.stage = "目录"
+        send = proxy.return_value.request
+        send.side_effect = urllib3.exceptions.ReadTimeoutError(None, HOME, "timeout")
+        with self.assertRaises(fetch.FetchTimeout):
+            fetch.download(Request(HOME), time.monotonic() + 60, book)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["timeout"].total, 25)
+
     @patch("fetch.sys.platform", "android")
     @patch.dict(os.environ, {"SSL_CERT_FILE": "/app/certifi.pem"})
     @patch("fetch.urllib3.ProxyManager")

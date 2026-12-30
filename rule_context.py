@@ -655,6 +655,34 @@ def _convert(kind, text):
     return CONVERTERS[kind].convert(text[:200000])
 
 
+# A discovery script can loop over many literal category labels. Every cache
+# miss replays the whole script in a new isolate. Only precompute short plain
+# strings, never substitute into the script or interpret escapes as code.
+_CATEGORY_LABEL = re.compile(
+    r"""(?:\[|,)\s{0,32}(["'])([^'"\\\r\n]{1,48})\1\s{0,32}(?=,|\])"""
+)
+
+
+def _cache_label_conversions(host, script, kind, requested):
+    if not isinstance(requested, str) or len(requested) > 48:
+        return
+    labels = {}
+    for match in _CATEGORY_LABEL.finditer(script):
+        text = match[2]
+        if re.search(r"[\u3400-\u9fff]", text):
+            labels[text] = None
+            if len(labels) == 128:
+                break
+    if requested not in labels:
+        return
+    # Use exactly the worker's kind + input cache key. Convert phrases
+    # separately so OpenCC cannot join adjacent labels into a single word.
+    for text in labels:
+        key = kind + "\0" + text
+        if key not in host:
+            host[key] = _convert(kind, text)
+
+
 def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
     from fetch import Request, clean
 
@@ -1045,6 +1073,7 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
             if m[3] == "selectFirst" and re.fullmatch(r"[A-Za-z0-9_.#-]{1,65}", m[5])
         )[:2]
     net_calls = 0
+    prefetched = set()
     # Only an explicit search URL script can select a previously read page.
     # A new URL, attachment, POST or header change must never be replayed.
     probes = set()
@@ -1097,6 +1126,10 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
                     continue
             try:
                 host[key] = _host_value(ctx, request, root)
+                kind = request.get("kind")
+                if ctx.mode == "发现" and kind in ("t2s", "s2t") and kind not in prefetched:
+                    prefetched.add(kind)
+                    _cache_label_conversions(host, body, kind, request["payload"])
                 if search_entry and request.get("kind") == "ajax":
                     target, extra = json.loads(request["payload"])
                     if not extra and isinstance(target, str):

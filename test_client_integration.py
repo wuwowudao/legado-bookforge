@@ -215,6 +215,15 @@ class LegadoCompatTest(TestCase):
         self.assertEqual(substitute(chapter + "广告", rule), chapter)
         self.assertEqual(substitute("甲" * 10001, transformation("甲")), "甲")
 
+    def test_missing_prefix_with_single_literal_does_not_scan_each_suffix(self):
+        rule = transformation(r"(\s|\S)*?前言结束|广告")
+        chapter = "正文" * 300000
+        with mock.patch("expressions.compile_regex", side_effect=AssertionError):
+            self.assertEqual(substitute(chapter + "广告" * 10001, rule), chapter + "广告")
+        self.assertEqual(substitute("广告前言结束正文广告", rule), "正文")
+        self.assertEqual(substitute("广告正文", transformation(
+            r"(\s|\S)*?前言结束|广告##保留")), "保留正文")
+
     def test_navigation_is_not_chapter_text(self):
         for content in (
             "上一页 目录 下一页",

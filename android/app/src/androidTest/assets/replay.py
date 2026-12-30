@@ -56,6 +56,8 @@ assert "余文" in raw_text(rows[0])
 assert value({"slug": "sample-9"}, parse('@js:"https://books.example.org/book/{{$.slug}}"', True)) == "https://books.example.org/book/sample-9"
 assert OpenCC("t2s").convert("書") == "书"
 assert substitute("甲" * 190000 + "<p style=footer>\n乙<a href='x'>", transformation("<p style.*|.*<a href.*")) == "甲" * 190000 + "\n"
+long_text = "正文" * 60000
+assert substitute(long_text + "广告", transformation(r"(\s|\S)*?前言结束|广告")) == long_text
 assert substitute("第" * 190000 + "\n第一章\n保留<页尾", transformation(r"第(.*?)章.*|\<.*")) == "第" * 190000 + "\n\n保留"
 with patch("engine.Reader", return_value=read_page), patch("verification.Reader", return_value=read_page):
     made = run("make", url=home)
@@ -78,6 +80,16 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
         assert result["status"] == "passed" and result["completedSteps"] == 4, result
         native = json.loads(native_direct(json.dumps(discovery), ""))
         assert native["status"] == "passed" and len(native["steps"]) == 4, native
+
+        # More literal labels than the host call limit. Exercise the real
+        # isolated worker and packaged OpenCC before selecting the list URL.
+        labels = json.dumps([[f"類別{i}", i] for i in range(40)], ensure_ascii=False)
+        categories = {**no_search, "exploreUrl": "@js:const rows=" + labels + """;
+            const names=rows.map(([name, id]) => java.t2s(name));
+            if (names[39] !== "类别39") throw Error();
+            JSON.stringify([{title:names[0], url:"/list"}])"""}
+        result = json.loads(native_direct(json.dumps(categories), ""))
+        assert result["status"] == "passed" and len(result["steps"]) == 4, result
 
     with patch("mobile_engine.dispatch", return_value=json.dumps({
         "status": "failed", "branches": [

@@ -545,10 +545,13 @@ def download(request, end, addresses, *, public_dns=False):
         if book is not None and not proxy:
             details["provider"] = book.origins.get((p.hostname, ip), "system")
         try:
-            if tunnel:
-                response = _download_at(request, end, p, proxy, ip, tunnel=True)
-            else:
-                response = _download_at(request, end, p, proxy, ip)
+            # Some sites assemble their entire chapter list before sending
+            # headers. Give that GET more read time, without a second request.
+            options = {"tunnel": True} if tunnel else {}
+            if (book is not None and book.stage == "目录"
+                    and request.method == "GET" and not request.script_text):
+                options["catalog"] = True
+            response = _download_at(request, end, p, proxy, ip, **options)
         except urllib3.exceptions.ConnectTimeoutError:
             _event(book, "request", "connect_failed", start, **details)
             if not retry or attempt >= 4:
@@ -580,7 +583,7 @@ def download(request, end, addresses, *, public_dns=False):
     raise FetchTimeout("可用公网地址均无法建立连接")
 
 
-def _download_at(request, end, p, proxy, ip, *, tunnel=False):
+def _download_at(request, end, p, proxy, ip, *, tunnel=False, catalog=False):
     url = request.url
     tls = {}
     if p.scheme == "https" and (
@@ -626,7 +629,10 @@ def _download_at(request, end, p, proxy, ip, *, tunnel=False):
             preload_content=False,
             retries=False,
             redirect=False,
-            timeout=urllib3.Timeout(total=min(10, max(0.01, end - time.monotonic())), connect=4),
+            timeout=urllib3.Timeout(
+                total=min(25 if catalog else 10, max(0.01, end - time.monotonic())),
+                connect=4,
+            ),
         )
         try:
             if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):

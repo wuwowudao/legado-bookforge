@@ -218,6 +218,10 @@ def substitute(text, rule):
             if marker[1] not in text and "(?" not in pattern:
                 rest = pattern[len(prefix) + len(marker[0]) :]
                 if not only_first and not repl and rest.count("|") < 8:
+                    # With only a literal left, preserve the deletion cap
+                    # without running the dead alternative at every position.
+                    if re.fullmatch(r"[\w/-]+", rest):
+                        return text.replace(rest, "", 10000)
                     # A long chapter usually contains none of the navigation
                     # labels. Only skip when every branch requires a literal.
                     terms = [
