@@ -134,6 +134,15 @@ try:
         });
         [rows, Object.keys(source.getLoginInfoMap())]
     """) == [[[2, 15]], []]
+    assert calculate(
+        "org.jsoup.Jsoup.parse(result).selectFirst('meta[property=og:book:title]').attr('content')",
+        '<meta property="og:book:title" content="春天">',
+    ) == "春天"
+    assert calculate("""
+        let node = org.jsoup.Jsoup.parse(result).select("a").first();
+        while (node && !node.classNames().contains("volume")) node = node.parent();
+        node.selectFirst("h2").text()
+    """, '<div class="volume"><h2>第一卷</h2><p><a>章节</a></p></div>') == "第一卷"
     assert calculate("atob(btoa('abc'))") == "abc"
     # Larger than the V8 Binder budget. Must use the isolated socket worker.
     assert calculate("result.length", "x" * 300000) == 300000

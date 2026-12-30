@@ -349,3 +349,42 @@ class DirectRegression(unittest.TestCase):
             const items = org.jsoup.Jsoup.parse(result).select("li");
             items.get(0).selectFirst(".active").text()
         """, '<ul><li class="active">first</li><li>second</li></ul>'), "first")
+
+    def test_script_jsoup_quotes_unquoted_metadata_attributes(self):
+        html = ('<meta property="og:book:title" content="春天">'
+                '<a data-id="42">一</a><a title="[type=og:item]">二</a>')
+        self.assertEqual(calculate("""
+            const doc = org.jsoup.Jsoup.parse(result);
+            [doc.selectFirst("meta[property=og:book:title]").attr("content"),
+             doc.selectFirst("a[data-id=42]").text(),
+             doc.selectFirst('a[title="[type=og:item]"]').text()]
+        """, html), ["春天", "一", "二"])
+
+    def test_jsoup_parent_walk_uses_original_row_not_another_group(self):
+        self.ctx.js_lib = """
+            function headings(html) {
+                const rows = org.jsoup.Jsoup.parse(html).select("a");
+                const result = [];
+                for (let i=0; i<rows.size(); ++i) {
+                    let node = rows.get(i);
+                    while (node && !node.classNames().contains("volume")) {
+                        node = node.parent();
+                    }
+                    if (node) {
+                        const name = node.selectFirst("h2.heading");
+                        result.push(node.attr("id") + name.text());
+                    }
+                }
+                return result;
+            }
+        """
+        page = "".join(
+            f'<section class="open volume" id="{i}"><h2 class="heading">卷{i}</h2>'
+            '<div><p><a>首章</a></p></div></section>' for i in range(20)
+        )
+        with patch("rule_context.MAX_HOST_CALLS", 2):
+            self.assertEqual(calculate("headings(result)", page),
+                             [f"{i}卷{i}" for i in range(20)])
+            nested = ('<div class="volume"><h2 class="heading">共用卷</h2>' +
+                      "<div>" * 12 + "<a>章节</a>" * 40 + "</div>" * 13)
+            self.assertEqual(calculate("headings(result)", nested), ["共用卷"] * 40)

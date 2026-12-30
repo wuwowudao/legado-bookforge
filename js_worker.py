@@ -145,6 +145,27 @@ RUNTIME = r"""
 
       // org.jsoup：选择交给宿主（bs4），这里只做一层薄壳。
       const elementInfo = new WeakMap();
+      const classNames = attrs => {
+        const names = String(attrs.class || "").split(/\s+/).filter(Boolean);
+        const unique = asList(Array.from(new Set(names)));
+        Object.defineProperty(unique, "contains", {value: k=>unique.includes(k)});
+        return unique;
+      };
+      const ancestor = (row, i) => {
+        const p = row.parentTable[row.trail[i]];
+        if (!p) {
+          if (row.truncatedTrail) throw new RangeError();
+          return null;
+        }
+        return {
+          attr: k=>String(p.attrs[k] ?? ""), classNames: ()=>classNames(p.attrs),
+          parent: ()=>ancestor(row,i+1),
+          selectFirst: css=>{
+            if (!Object.hasOwn(p.lookups,css)) throw new TypeError();
+            return p.lookups[css] ? el(p.lookups[css]) : null;
+          },
+        };
+      };
       const el = data => {
         const element = {
           toJSON: () => data.outerHtml, text: () => data.text, ownText: () => data.own.trim(), toString: () => data.outerHtml,
@@ -152,7 +173,8 @@ RUNTIME = r"""
           attributes: () => Object.entries(data.attrs).map(([k,v]) => ({
             getKey:()=>k, getValue:()=>v, toString:()=>k+'="'+v+'"',
           })),
-          parent: () => ({attr: k=>String(data.parentAttrs[k] ?? "")}),
+          classNames: () => classNames(data.attrs),
+          parent: () => data.trail ? ancestor(data,0) : ({attr: k=>String(data.parentAttrs[k] ?? "")}),
           parents: () => ({contains: node => (data.ancestors || []).includes(elementInfo.get(node)?.order)}),
           html: () => data.html, outerHtml: () => data.outerHtml,
           select: sel => {
@@ -171,6 +193,9 @@ RUNTIME = r"""
         return element;
       };
       const collection = (rows, remove) => {
+        if (rows[0]?.parentTable) {
+          for (const row of rows) row.parentTable = rows[0].parentTable;
+        }
         const list = rows.map(el);
         // A numbered catalog often selects one top-level row at a time.
         // Avoid serializing the whole catalog for every lookup. A nested

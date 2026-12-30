@@ -52,6 +52,7 @@ class Session:
     entry_redirect: str = ""
     sampling_toc: bool = False
     child_selectors: dict = field(default_factory=dict)
+    parent_selectors: tuple = ()
 
     def __post_init__(self):
         self.env.update(
@@ -364,6 +365,14 @@ def _run_worker(job):
     return json.loads(proc.stdout)
 
 
+# Jsoup accepts unquoted numbers and Open Graph names such as og:book:title.
+# Do not change already quoted values or attribute regexes.
+_JSOUP_ATTR = re.compile(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|"""
+    r"\[([a-zA-Z_][\w-]{0,79})=([0-9]{1,30}|[\w-]{1,64}(?::[\w-]{1,64}){1,6})\]"
+)
+
+
 def _jsoup_nodes(soup, css, limit):
     """Translate bounded Jsoup filters to temporary, local selector attributes."""
     if len(css) > 2500 or css.count(":has(") > 20:
@@ -379,6 +388,8 @@ def _jsoup_nodes(soup, css, limit):
 
     css = re.sub(r":(eq|lt|gt)\(\s*(\d{1,5})\s*\)", sibling, css)
     if ":matches" not in css and "~=" not in css:
+        if "[" in css:
+            css = _JSOUP_ATTR.sub(lambda m: f'[{m[1]}="{m[2]}"]' if m[1] else m[0], css)
         return soup.select(css, limit=limit)
     import regex
 
@@ -478,17 +489,52 @@ def _literal_lookups(body):
     return tuple(selectors), children
 
 
+def _parent_data(nodes, entries, selectors):
+    """Small parent projections for chapter groups, without copying entire pages."""
+    if not entries:
+        return
+    # Store each ancestor once. Chapters often share the same volume.
+    budget = 160000
+    cache = {}
+    table = entries[0]["parentTable"] = []
+    for node, row in zip(nodes, entries):
+        trail = row["trail"] = []
+        for level, parent in enumerate(node.parents):
+            if parent.name == "[document]":
+                break
+            if level >= 24:
+                row["truncatedTrail"] = True
+                break
+            if id(parent) not in cache:
+                lookups = {}
+                for selector in selectors:
+                    try:
+                        hit = parent.select_one(selector)
+                    except (ValueError, SyntaxError, NotImplementedError):
+                        continue  # An unused cache hint must not fail the enclosing list.
+                    if hit is None:
+                        lookups[selector] = None
+                    elif len(hit.decode()) <= 4000:
+                        lookups[selector] = element_data([hit])[0]
+                attrs = {str(k): (" ".join(v) if isinstance(v, list) else str(v))[:500]
+                         for k, v in parent.attrs.items()}
+                data = {"attrs": attrs, "lookups": lookups}
+                cost = len(json.dumps(data, ensure_ascii=False))
+                if cost > budget:
+                    row["truncatedTrail"] = True
+                    break
+                budget -= cost
+                cache[id(parent)] = len(table)
+                table.append(data)
+            trail.append(cache[id(parent)])
+
+
 def _script_select(html, css):
     """脚本里的 Jsoup 选择：交给 bs4，只回传文本和属性。"""
     from bs4 import BeautifulSoup
 
     try:
         soup = BeautifulSoup(html, "html.parser")
-        # Jsoup permits unquoted decimal attribute values. Soup Sieve
-        # requires a quoted value when a CSS identifier starts with a digit.
-        attr = re.fullmatch(r"\[([a-zA-Z_][\w-]*)=([0-9]{1,30})\]", css)
-        if attr:
-            css = f'[{attr[1]}="{attr[2]}"]'
         nodes = _jsoup_nodes(soup, css, 40)
     except Exception:
         raise Unsupported("脚本里的选择器无法执行") from None
@@ -498,6 +544,8 @@ def _script_select(html, css):
         entry["order"] = i
         entry["ancestors"] = [ordered[id(t)] for t in el.parents if id(t) in ordered]
     scope = current.get()
+    if scope and scope.parent_selectors:
+        _parent_data(nodes, entries, scope.parent_selectors)
     if scope and len(nodes) > 1 and scope.selectors:
         # A repeated scan of each result row would otherwise replay the entire
         # isolated worker once per field. Cache only small, literal CSS lookups.
@@ -981,6 +1029,14 @@ def calculate(script, result="", *, root=None, rows=None):
         if isinstance(root, Tag) and root.name != "[document]":
             env = dict(env, src=root.decode(formatter=rule_html))
     ctx.selectors, ctx.child_selectors = _literal_lookups(body)
+    # Only simple, literal heading selectors can be precomputed on parents.
+    ctx.parent_selectors = ()
+    if ".parent()" in body:
+        nearby = body.partition(".parent()")[2][:600]
+        ctx.parent_selectors = tuple(
+            m[5] for m in _LITERAL_SELECT.finditer(nearby)
+            if m[3] == "selectFirst" and re.fullmatch(r"[A-Za-z0-9_.#-]{1,65}", m[5])
+        )[:2]
     net_calls = 0
     optional_error = None
     deadline = time.monotonic() + HOST_TIMEOUT
