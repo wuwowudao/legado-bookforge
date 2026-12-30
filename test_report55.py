@@ -188,3 +188,37 @@ class DirectRegression(unittest.TestCase):
             failed.headers["content-length"] = "2000000"
             verify(self.source, options={"independent": True})
             failed.read.assert_not_called()
+
+    def test_discovery_destructuring_in_map_and_foreach(self):
+        self.assertEqual(calculate("""
+            const entries = [];
+            [["first", "/a", 1, 2]].forEach([name, url, x, y] => {
+                [[name, url, x + y]].map([title, link, n] =>
+                    entries.push({title, url:link, total:n}));
+            });
+            entries
+        """), [{"title": "first", "url": "/a", "total": 3}])
+        self.assertEqual(calculate("""
+            let text = "list.forEach([a,b,c]=>a)";
+            [[1, 2, 3]].map(([a, b, c]) => text)[0]
+        """), "list.forEach([a,b,c]=>a)")
+
+    def test_public_source_sees_only_fresh_empty_login_info(self):
+        self.assertEqual(calculate("""
+            const options = source.getLoginInfoMap();
+            options.put("sort", "new");
+            [options.get("sort"), Object.keys(source.getLoginInfoMap()), source.getLoginHeader()]
+        """), ["new", [], None])
+        with self.assertRaises(Unsupported):
+            calculate('eval(source.loginUrl)')
+
+    def test_symmetric_encrypt_array_matches_existing_codec(self):
+        import base64
+
+        encoded, signed = calculate("""
+            const codec = java.createSymmetricCrypto("AES/CBC/PKCS7Padding",
+                "0123456789abcdef", "0123456789abcdef");
+            [codec.encryptBase64("春天"), Array.from(codec.encrypt("春天"))]
+        """)
+        self.assertEqual(bytes(n & 255 for n in signed), base64.b64decode(encoded))
+        self.assertTrue(all(-128 <= n < 128 for n in signed))

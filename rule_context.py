@@ -103,13 +103,22 @@ _VALUE_ADAPTERS = {
 _NUXT_INIT = "(globalThis.__NUXT__=__bfLiteral(result.match(/__NUXT__[^<]*/)[0]))"
 
 
+# Some Legado rules omit parentheses on callback array patterns. Match only
+# plain identifiers, leaving strings, comments and standard JS unchanged.
+_BINDING = r"[A-Za-z_$][\w$]{0,79}"
+_CALLBACK = re.compile(
+    r"""'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`"""
+    r"|//[^\r\n]*|/\*[\s\S]*?\*/"
+    r"|(?P<method>\.(?:map|forEach)\(\s*)"
+    rf"(?P<args>\[\s*{_BINDING}(?:\s*,\s*{_BINDING}){{1,7}}\s*\])(?=\s*=>)"
+)
+
+
 def adapt_script(script):
-    # A few category lists omit the parentheses around destructured arguments.
-    script = re.sub(
-        r"(\.map\(\s*)(\[\s*[a-zA-Z_$][\w$]*\s*,\s*[a-zA-Z_$][\w$]*\s*\])(\s*=>)",
-        r"\1(\2)\3",
-        script,
-    )
+    if "=>" in script and (".map(" in script or ".forEach(" in script):
+        script = _CALLBACK.sub(
+            lambda m: f"{m['method']}({m['args']})" if m['args'] else m[0], script
+        )
     helper_ref = (
         r"\beval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)"
     )
@@ -282,6 +291,7 @@ def check_script(script, *, library=False):
             "getKey",
             "key",
             "getLoginHeader",
+            "getLoginInfoMap",
             "getVariable",
             "setVariable",
             "bookSourceUrl",

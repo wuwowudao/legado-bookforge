@@ -35,6 +35,9 @@ RUNTIME = r"""
       const noop = () => undefined;
       const ruleContent = {webJs: env.contentWebJs || "", getWebJs: () => env.contentWebJs || ""};
       const source = {ruleContent, getContentRule: () => ruleContent, get: k => get("source:" + k), put: (k,v) => put("source:" + k,v),
+          // The direct checker has no account store. Public rules can read
+          // an empty, transient map without receiving credentials or cookies.
+          getLoginInfoMap: () => new HashMap(),
           getLoginHeader: () => null, header: env.safeHeaders, putVariable: v => put("_source", v),
           bookSourceName: env.bookSourceName ?? "", bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
@@ -321,6 +324,8 @@ RUNTIME = r"""
       const decodeText = (text,key,spec,iv)=>codec("decode",text,key,spec,iv);
       const symmetric = (spec,key,iv) => ({
         decryptStr: text=>decodeText(text,key,spec,iv),
+        // Mirror Java byte[] for Array.from, using the existing provider.
+        encrypt: text=>Int8Array.from(byteString(codec("encode",text,key,spec,iv))),
         encryptBase64: text=>codec("encode",text,key,spec,iv),
         encryptHex: text=>codec("hex",text,key,spec,iv),
       });
