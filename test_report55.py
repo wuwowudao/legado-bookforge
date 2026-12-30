@@ -287,3 +287,15 @@ class DirectRegression(unittest.TestCase):
                 [text.length, text[0], Array.from(text), String(b), b[1], text]
             }
         """), [3, -26, [-26, -106, -80], "BC", 67, {"base64": "5paw"}])
+
+    def test_template_script_query_uses_only_the_current_row(self):
+        from expressions import value
+        from rule_context import expand
+
+        rule = parse("""{{source.getKey()}}detail/{{java.getString('$.id').trim()}}""", True)
+        for number in ("321", "654"):
+            self.assertEqual(value({"id": " " + number}, rule), HOME + "detail/" + number)
+        anchor = BeautifulSoup('<a href="/row">一</a>', "html.parser").a
+        self.assertEqual(value(anchor, parse("""{{java.getString("href").slice(1)}}""", True)), "row")
+        with self.assertRaisesRegex(Unsupported, "缺少页面"):
+            expand("{{java.getString('$.id')}}")

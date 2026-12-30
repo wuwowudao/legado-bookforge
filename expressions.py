@@ -908,7 +908,8 @@ def evaluate(root, node, limit=3000, *, list_input=False):
             evaluate(root, node[2], limit, list_input=list_input) if node[2] else [root]
         )
     if typ == "template":
-        return [expand(node[1], lookup=lambda e: value(root, parse(e, True)))]
+        # A nested java.getString() must see the same row as {{$.field}}.
+        return [expand(node[1], lookup=lambda e: value(root, parse(e, True)), root=root)]
     if typ == "replace":
         if list_input:
             return [

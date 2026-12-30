@@ -1033,7 +1033,7 @@ def as_text(v):
 TOKEN = re.compile(r"\{\{(.*?)\}\}|\{(\$[.\[].*?)\}|@get:\{([^{}]+)\}", re.DOTALL)
 
 
-def expand(raw, lookup=None, encode=None, static=False, address=False):
+def expand(raw, lookup=None, encode=None, static=False, address=False, *, root=None):
     ctx = current.get()
     if not ctx:
         return raw
@@ -1079,7 +1079,7 @@ def expand(raw, lookup=None, encode=None, static=False, address=False):
             val = lookup(expr)
         else:
             check_script(expr)
-            val = "1" if static else calculate(expr)
+            val = "1" if static else calculate(expr, root=root)
         val = as_text(val)
         if address and m.start() == 0 and val.startswith(("https://", "http://", "/")):
             return val
