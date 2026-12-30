@@ -97,6 +97,29 @@ try:
 finally:
     current.reset(token)
 
+# Nested selectors from a shared library should fit in the regular host
+# call budget even when the listing has more rows than that budget.
+token = current.set(Session(home, "", False, js_lib="""
+    function titles(html) {
+        const rows = org.jsoup.Jsoup.parse(html).select("article");
+        const result = [];
+        for (let i=0; i<rows.size(); i++) {
+            const row = rows.get(i);
+            const header = row.selectFirst("header");
+            result.push(header.selectFirst("a").text());
+        }
+        return result;
+    }
+"""))
+try:
+    catalog_fixture = "".join(
+        f"<article><a>外层</a><header><a>书{i}</a></header></article>"
+        for i in range(36)
+    )
+    assert calculate("titles(result)", catalog_fixture) == [f"书{i}" for i in range(36)]
+finally:
+    current.reset(token)
+
 # Run the actual Android script and network adapters with local fixtures.
 from rule_context import Unsupported
 from fetch import _dns_answers

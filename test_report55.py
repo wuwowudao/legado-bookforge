@@ -299,3 +299,53 @@ class DirectRegression(unittest.TestCase):
         self.assertEqual(value(anchor, parse("""{{java.getString("href").slice(1)}}""", True)), "row")
         with self.assertRaisesRegex(Unsupported, "缺少页面"):
             expand("{{java.getString('$.id')}}")
+
+    def test_library_select_first_reads_all_rows_within_host_budget(self):
+        self.ctx.js_lib = """
+            function readList(html) {
+                const rows = org.jsoup.Jsoup.parse(html).select("article");
+                const names = [];
+                for (let i=0; i<rows.size(); i++) {
+                    const item = rows.get(i);
+                    const title = item.selectFirst("h2.title");
+                    if (title) names.push(title.text() + item.selectFirst("a").attr("href"));
+                }
+                return names;
+            }
+        """
+        html = "<article>header</article>" + "".join(
+            f'<article><h2 class="title">书{i}</h2><a href="/{i}">查看</a></article>'
+            for i in range(25)
+        )
+        with patch("rule_context.MAX_HOST_CALLS", 2):
+            self.assertEqual(calculate("readList(result)", html),
+                             [f"书{i}/{i}" for i in range(25)])
+
+    def test_library_nested_lookups_stay_scoped_to_their_parent(self):
+        self.ctx.js_lib = """
+            function readTitles(html) {
+                const rows = org.jsoup.Jsoup.parse(html).select("article");
+                const list = [];
+                for (let i = 0; i < rows.size(); ++i) {
+                    const row = rows.get(i);
+                    const title = row.selectFirst("header");
+                    const link = title.selectFirst("a");
+                    const tags = title.select("span");
+                    list.push(link.text() + tags.size());
+                }
+                return list;
+            }
+        """
+        html = "".join(
+            f"<article><a>outside</a><header><a>{i}</a><span></span></header></article>"
+            for i in range(24)
+        )
+        with patch("rule_context.MAX_HOST_CALLS", 2):
+            self.assertEqual(calculate("readTitles(result)", html),
+                             [str(i) + "1" for i in range(24)])
+
+    def test_prefetch_does_not_hide_a_match_on_the_row_itself(self):
+        self.assertEqual(calculate("""
+            const items = org.jsoup.Jsoup.parse(result).select("li");
+            items.get(0).selectFirst(".active").text()
+        """, '<ul><li class="active">first</li><li>second</li></ul>'), "first")

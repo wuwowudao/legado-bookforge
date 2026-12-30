@@ -51,6 +51,7 @@ class Session:
     mode: str = ""
     entry_redirect: str = ""
     sampling_toc: bool = False
+    child_selectors: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.env.update(
@@ -452,6 +453,31 @@ def _jsoup_nodes(soup, css, limit):
             el.attrs.pop(attr, None)
 
 
+_LITERAL_SELECT = re.compile(
+    rf"(?:(?<![\w$])(?:({_BINDING})[ \t]*=[ \t]*)?({_BINDING}))?"
+    r"""\.(selectFirst|select)\(\s*(['"])([A-Za-z0-9_.\[\]=*# >-]{1,65})\4\s*\)"""
+)
+
+
+def _literal_lookups(body):
+    """Use variable names only as cache hints, never to resolve a selector."""
+    if ".select" not in body:
+        return (), {}
+    parents, children, selectors = {}, {}, {}
+    for n, match in enumerate(_LITERAL_SELECT.finditer(body)):
+        if n >= 48:
+            break
+        dest, receiver, method, _, css = match.groups()
+        selectors[css] = None
+        if receiver in parents:
+            group = children.setdefault(parents[receiver], [])
+            if len(group) < 2 and css not in group:
+                group.append(css)
+        if dest and method == "selectFirst":
+            parents[dest] = css
+    return tuple(selectors), children
+
+
 def _script_select(html, css):
     """脚本里的 Jsoup 选择：交给 bs4，只回传文本和属性。"""
     from bs4 import BeautifulSoup
@@ -476,12 +502,30 @@ def _script_select(html, css):
         # A repeated scan of each result row would otherwise replay the entire
         # isolated worker once per field. Cache only small, literal CSS lookups.
         budget = 450000
+        # A library may define several lists. Prioritize fields following
+        # the active list selector and retain the eight-lookups-per-row cap.
+        selectors = scope.selectors
+        if css in selectors:
+            pos = selectors.index(css)
+            selectors = selectors[pos+1:] + selectors[:pos]
         for row, node in zip(entries, nodes):
-            for selector in scope.selectors:
-                if selector == css:
-                    continue
+            if len(row["outerHtml"]) >= 24000:
+                continue
+            for selector in selectors[:8]:
                 try:
-                    subset = element_data(node.select(selector, limit=40))
+                    # node.select excludes the element itself, unlike the
+                    # normal lookup against reparsed outerHtml.
+                    if node.css.match(selector):
+                        continue
+                    found = node.select(selector, limit=40)
+                    subset = element_data(found)
+                    # Only a literal selectFirst result may need a second
+                    # level. Never reuse a match from outside that element.
+                    if found and len(subset[0]["outerHtml"]) < 24000:
+                        for inner in scope.child_selectors.get(selector, ()):
+                            if not found[0].css.match(inner):
+                                matches = found[0].select(inner, limit=40)
+                                subset[0].setdefault("lookups", {})[inner] = element_data(matches)
                 except (SyntaxError, ValueError, NotImplementedError):
                     continue
                 budget -= len(json.dumps(subset, ensure_ascii=False))
@@ -936,13 +980,7 @@ def calculate(script, result="", *, root=None, rows=None):
 
         if isinstance(root, Tag) and root.name != "[document]":
             env = dict(env, src=root.decode(formatter=rule_html))
-    ctx.selectors = tuple(
-        dict.fromkeys(
-            re.findall(
-                r"""\.select\(\s*['"]([A-Za-z0-9_.\[\]=*# >-]{1,65})['"]\s*\)""", script
-            )
-        )
-    )[:8]
+    ctx.selectors, ctx.child_selectors = _literal_lookups(body)
     net_calls = 0
     optional_error = None
     deadline = time.monotonic() + HOST_TIMEOUT
