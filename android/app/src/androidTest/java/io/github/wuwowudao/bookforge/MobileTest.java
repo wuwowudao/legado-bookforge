@@ -182,6 +182,26 @@ public class MobileTest {
                 new IllegalArgumentException("script"))));
     }
 
+    @Test public void onlyPreflightTimeoutAllowsProviderSwitch() throws Exception {
+        ScriptSandbox.awaitReady(java.util.concurrent.CompletableFuture.completedFuture("ready"));
+        java.util.concurrent.FutureTask<String> cold =
+                new java.util.concurrent.FutureTask<String>(() -> "not run") {
+                    @Override public String get(long t, TimeUnit unit)
+                            throws java.util.concurrent.TimeoutException {
+                        assertEquals(5000L, unit.toMillis(t));
+                        throw new java.util.concurrent.TimeoutException();
+                    }
+                };
+        try {
+            ScriptSandbox.awaitReady(cold);
+            fail("Cold isolate must not receive a user program");
+        } catch (IllegalStateException startup) {
+            assertTrue(cold.isCancelled());
+            assertTrue(ScriptSandbox.transportLost(startup));
+            assertFalse(ScriptSandbox.transportLost(startup.getCause()));
+        }
+    }
+
     @Test public void fallbackEvaluatesPackagedRuleWorker() throws Exception {
         android.content.Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String worker = MainActivity.runtime(ctx).getModule("js_worker").get("RUNTIME").toString();

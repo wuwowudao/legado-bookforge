@@ -35,6 +35,8 @@ def isolated_eval(payload):
         # Report infrastructure errors without exposing user script text.
         if isinstance(exc, jclass("java.util.concurrent.TimeoutException")):
             raise Unsupported("独立脚本沙箱超时，未能确认书源是否可用") from None
+        if isinstance(exc, jclass("java.net.SocketTimeoutException")):
+            raise Unsupported("脚本隔离服务未能及时启动，规则尚未执行") from None
         if isinstance(exc, jclass("java.io.IOException")):
             raise Unsupported("脚本进程连接中断，可仅复测异常项") from None
         if isinstance(exc, jclass("java.lang.IllegalArgumentException")):

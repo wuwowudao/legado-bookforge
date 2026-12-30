@@ -9,6 +9,7 @@ import androidx.javascriptengine.JavaScriptSandbox;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Rule snippets never run in the UI WebView or receive Android/Python callbacks. */
 public final class ScriptSandbox {
@@ -35,10 +36,7 @@ public final class ScriptSandbox {
             throw new IllegalArgumentException("脚本输入过长");
         if (!nativeOnly && small && systemReady == null) {
             try {
-                // A provider may advertise support and crash on the very first evaluation.
-                systemReady = JavaScriptSandbox.isSupported() && "ready".equals(evaluateSystem("'ready'"));
-            } catch (InterruptedException e) {
-                throw e;
+                systemReady = JavaScriptSandbox.isSupported();
             } catch (Exception | LinkageError e) {
                 systemReady = false;
             }
@@ -85,11 +83,26 @@ public final class ScriptSandbox {
         return systemReady ? "WebView" : "QuickJS";
     }
 
+    // A new isolate can still be starting after createIsolate returns. A
+    // failed constant probe is safe to route to the fallback because the
+    // user's program has not been submitted to the system provider yet.
+    static void awaitReady(Future<String> probe) throws InterruptedException {
+        try {
+            if (!"ready".equals(probe.get(5, TimeUnit.SECONDS)))
+                throw new IllegalStateException("系统脚本环境未就绪");
+        } catch (TimeoutException | ExecutionException ex) {
+            probe.cancel(true);
+            throw new IllegalStateException("系统脚本环境启动失败", ex);
+        }
+    }
+
     private static String evaluateSystem(String program) throws Exception {
         if (engine == null) {
             Future<JavaScriptSandbox> connecting = JavaScriptSandbox.createConnectedInstanceAsync(context);
             try {
                 engine = connecting.get(5, TimeUnit.SECONDS);
+            } catch (TimeoutException | ExecutionException ex) {
+                throw new IllegalStateException("系统脚本服务连接失败", ex);
             } finally {
                 if (engine == null) connecting.cancel(true);
             }
@@ -104,6 +117,7 @@ public final class ScriptSandbox {
         params.setMaxHeapSizeBytes(48L * 1024 * 1024);
         params.setMaxEvaluationReturnSizeBytes(4 * 1024 * 1024);
         try (JavaScriptIsolate js = engine.createIsolate(params)) {
+            awaitReady(js.evaluateJavaScriptAsync("'ready'"));
             return js.evaluateJavaScriptAsync(program).get(1500, TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
             engine.close();

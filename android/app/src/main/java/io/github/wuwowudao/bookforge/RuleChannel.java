@@ -18,7 +18,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /** App side of the fallback sandbox. ScriptSandbox serializes access. */
 final class RuleChannel implements ServiceConnection {
@@ -64,7 +63,8 @@ final class RuleChannel implements ServiceConnection {
         // A cold isolated process may take several seconds to attach while
         // Android finishes booting. The execution and socket limits below
         // are independent of this one-time startup deadline.
-        if (!ready.await(12, TimeUnit.SECONDS)) throw new TimeoutException();
+        if (!ready.await(12, TimeUnit.SECONDS))
+            throw new java.net.SocketTimeoutException("隔离服务启动超时");
         IRuleService service = worker;
         if (service == null) throw new IOException("隔离进程已退出");
         // Keep large inputs out of Binder's shared transaction buffer.
