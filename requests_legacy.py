@@ -81,7 +81,7 @@ def headers(raw, base):
     return result
 
 
-def script_value(raw, placeholder):
+def script_value(raw, placeholder, *, search_entry=False):
     m = re.fullmatch(r"@js:(.*)|<js>(.*)</js>", raw, re.DOTALL | re.IGNORECASE)
     if not m:
         return raw
@@ -89,7 +89,7 @@ def script_value(raw, placeholder):
     check_script(script)
     if current.get().static:
         return placeholder
-    return as_text(calculate(script, current.get().base))
+    return as_text(calculate(script, current.get().base, search_entry=search_entry))
 
 
 def split_options(raw):
@@ -151,6 +151,7 @@ def encode_form(raw, charset, static):
 def make_request(raw, mode, *, declared=False):
     ctx = current.get()
     base = ctx.base
+    search_entry = declared and mode == "搜索" and ctx.independent
     declared = (
         declared
         and raw.startswith(("http://", "https://"))
@@ -165,7 +166,7 @@ def make_request(raw, mode, *, declared=False):
         if marker:
             check_script(code)
             raw = head if ctx.static else as_text(calculate(code, head))
-    raw = script_value(raw, "/dynamic")
+    raw = script_value(raw, "/dynamic", search_entry=search_entry)
     # A trailing half-closed keyword placeholder is unambiguous at the end.
     raw = re.sub(r"\{\{(key|page)\}$", r"{{\1}}", raw)
     raw = re.sub(r"(?<![\{$])\{(key|page)\}(?!\})", r"{{\1}}", raw)

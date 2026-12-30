@@ -11,7 +11,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
 from bs4.formatter import HTMLFormatter
 from bs4.dammit import EntitySubstitution
@@ -962,7 +962,7 @@ def _read_nuxt(code, page):
     return data
 
 
-def calculate(script, result="", *, root=None, rows=None):
+def calculate(script, result="", *, root=None, rows=None, search_entry=False):
     script = adapt_script(script)
     check_script(script)
     ctx = current.get()
@@ -1038,6 +1038,9 @@ def calculate(script, result="", *, root=None, rows=None):
             if m[3] == "selectFirst" and re.fullmatch(r"[A-Za-z0-9_.#-]{1,65}", m[5])
         )[:2]
     net_calls = 0
+    # Only an explicit search URL script can select a previously read page.
+    # A new URL, attachment, POST or header change must never be replayed.
+    probes = set()
     optional_error = None
     deadline = time.monotonic() + HOST_TIMEOUT
     for calls in range(MAX_HOST_CALLS + 1):
@@ -1076,7 +1079,8 @@ def calculate(script, result="", *, root=None, rows=None):
                 net_calls += 1
                 if net_calls > MAX_NET_CALLS:
                     limit = Unsupported("脚本网络请求过多")
-                    if not (ctx.sampling_toc and request.get("kind") == "ajax"
+                    if not ((ctx.sampling_toc or (search_entry and probes))
+                            and request.get("kind") == "ajax"
                             and "catch" in body and not host.get("ajaxExhausted")):
                         raise limit
                     # Only the rule can decide how to stop iterating. Never
@@ -1086,6 +1090,10 @@ def calculate(script, result="", *, root=None, rows=None):
                     continue
             try:
                 host[key] = _host_value(ctx, request, root)
+                if search_entry and request.get("kind") == "ajax":
+                    target, extra = json.loads(request["payload"])
+                    if not extra and isinstance(target, str):
+                        probes.add(target)
             except ScriptFetchError as exc:
                 # Let a script's own try/catch choose its local fallback for
                 # a failed optional text attachment. Never repeat the request.
@@ -1108,9 +1116,17 @@ def calculate(script, result="", *, root=None, rows=None):
         if optional_error is not None and not out:
             raise optional_error
         if host.get("ajaxExhausted"):
-            if not isinstance(out, list):
+            if ctx.sampling_toc and isinstance(out, list):
+                feature("目录按已获取的章节抽样")
+            elif (search_entry and isinstance(out, str) and out in probes
+                  and urlsplit(out)[:2] == urlsplit(ctx.base)[:2]
+                  and ctx.env.get("key") and ctx.env["key"] in unquote_plus(
+                      urlsplit(out).path + "?" + urlsplit(out).query)
+                  and isinstance(ctx.reader, Reader)
+                  and ctx.reader.reuse_probe(out, ctx.source_headers)):
+                feature("搜索按规则复用已获取的页面")
+            else:
                 raise optional_error
-            feature("目录按已获取的章节抽样")
         ctx.variables = variables
         return out
     raise Unsupported("脚本调用接口的次数超过上限")

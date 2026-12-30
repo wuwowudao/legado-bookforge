@@ -436,6 +436,10 @@ def decode(data, ctype):
     return data.decode("utf-8", "replace")
 
 
+class _PageText(str):
+    """A script GET accepted by the ordinary page MIME check as well."""
+
+
 def decode_script_text(data, ctype):
     if data.startswith((b"PK\x03\x04", b"%PDF-", b"GIF87a", b"GIF89a", b"\x89PNG", b"\xff\xd8\xff")):
         raise Problem("脚本接口返回非文本文件")
@@ -668,7 +672,10 @@ def _download_at(request, end, p, proxy, ip, *, tunnel=False):
                 if time.monotonic() > end:
                     raise FetchTimeout("请求超时")
             if request.script_text:
-                return url, decode_script_text(bytes(data), ctype)
+                text = decode_script_text(bytes(data), ctype)
+                if ordinary and request.method == "GET" and text.lstrip().startswith(("<", "{", "[")):
+                    return url, _PageText(text)
+                return url, text
             return url, decode(bytes(data), ctype)
         finally:
             r.close()
@@ -733,11 +740,23 @@ def literal_book_data(text):
 class Reader:
     def __init__(self, timeout=44):
         self.cache = {}
+        self._page_probes = set()
         self.addresses = AddressBook()
         self.end = time.monotonic() + timeout
         self.count = 0
         self.structured = False
         self.public_dns = False
+
+    def reuse_probe(self, url, headers):
+        """Reuse an exact, validated GET, never an attachment or a form."""
+        ordinary = Request(url, headers=tuple(headers.items()))
+        probe = replace(ordinary, script_text=True)
+        if ordinary in self.cache:
+            return True
+        if probe not in self._page_probes or probe not in self.cache:
+            return False
+        self.cache[ordinary] = self.cache[probe]
+        return True
 
     def read_script(self, url):
         request = url if isinstance(url, Request) else Request(url)
@@ -770,6 +789,8 @@ class Reader:
             if time.monotonic() > self.end:
                 raise FetchTimeout("已达到单站时间上限")
             if html is not None:
+                if isinstance(html, _PageText) and start.method == "GET" and start.script_text:
+                    self._page_probes.add(start)
                 if request.script_text and not html.lstrip().startswith(("<", "{", "[")):
                     self.cache[start] = self.cache[request] = (url, html)
                     return url, html

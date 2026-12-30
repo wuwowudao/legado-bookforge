@@ -97,6 +97,31 @@ try:
 finally:
     current.reset(token)
 
+# A search script may probe several public pages, then return one it
+# already read. Keep the reader and the packaged JS worker in the loop.
+from fetch import _PageText, Reader
+from requests_legacy import make_request
+reader = Reader()
+token = current.set(Session(home, "春天", False, independent=True, reader=reader, mode="搜索"))
+try:
+    def probe(request, *args):
+        assert request.script_text
+        return request.url, _PageText("<p>candidate</p>")
+
+    with patch("fetch.download", side_effect=probe) as send, patch("rule_context.MAX_NET_CALLS", 2):
+        chosen = make_request("""@js:
+            let hit = "";
+            for (let i=0; i<4; i++) {
+                const url=baseUrl+"?q="+encodeURIComponent(key)+"&n="+i;
+                try { if (java.ajax(url).includes("candidate")) hit=url; } catch(e) {}
+            }
+            hit
+        """, "搜索", declared=True)
+        assert chosen.endswith("&n=1") and reader(chosen)[1].p.text == "candidate"
+        assert send.call_count == 2
+finally:
+    current.reset(token)
+
 # Nested selectors from a shared library should fit in the regular host
 # call budget even when the listing has more rows than that budget.
 token = current.set(Session(home, "", False, js_lib="""

@@ -388,3 +388,63 @@ class DirectRegression(unittest.TestCase):
             nested = ('<div class="volume"><h2 class="heading">共用卷</h2>' +
                       "<div>" * 12 + "<a>章节</a>" * 40 + "</div>" * 13)
             self.assertEqual(calculate("headings(result)", nested), ["共用卷"] * 40)
+
+    def test_search_reuses_the_rules_own_probed_page_without_an_extra_get(self):
+        self.source["searchUrl"] = """@js:
+            let found = "";
+            for (let n=1; n<=9; n++) {
+                const url = baseUrl+"search?q="+encodeURIComponent(key)+"&n="+n;
+                try {
+                    if (java.ajax(url).includes("candidate")) found = url;
+                } catch (e) {}
+            }
+            found;
+        """
+        with patch("rule_context.MAX_NET_CALLS", 2), \
+                patch("fetch.urllib3.HTTPSConnectionPool") as conn:
+            send = conn.return_value.request
+            send.side_effect = [
+                response("<p>empty</p>"),
+                response('<div class="book-list"><a href="/book">candidate</a></div>'),
+                response('<h1>春天</h1><div class="chapters"><a href="/c">首章</a></div>'),
+                response('<div id="content">' + "春风吹过校园。" * 12 + "</div>"),
+            ]
+            result = verify(self.source, "春天", options={"independent": True})
+            self.assertEqual(result["status"], "passed", result)
+            self.assertEqual(result["completedSteps"], 4)
+            self.assertEqual(send.call_count, 4)
+            self.assertEqual(send.call_args_list[2].args[1], "/book")
+
+    def test_search_probe_budget_cannot_select_a_new_target_or_accept_an_attachment(self):
+        with patch("rule_context.MAX_NET_CALLS", 1), \
+                patch("fetch.urllib3.HTTPSConnectionPool") as conn:
+            send = conn.return_value.request
+            for output, mime in [
+                ('baseUrl+"other?q="+key', "text/html"),
+                ('u', "application/octet-stream"),
+                ('u+\',{"method":"POST"}\'', "text/html"),
+                ('""', "text/html"),
+                ('[u]', "text/html"),
+            ]:
+                with self.subTest(output=output, mime=mime):
+                    send.reset_mock()
+                    send.return_value = response("<p>candidate</p>", mime)
+                    self.ctx.reader = Reader()
+                    code = """@js:let u=baseUrl+"find?q="+encodeURIComponent(key);
+                        java.ajax(u);try {java.ajax(u+"&n=2")}catch(e){};""" + output
+                    with self.assertRaisesRegex(Unsupported, "网络请求过多"):
+                        make_request(code, "搜索", declared=True)
+                    self.assertEqual(send.call_count, 1)
+
+    def test_search_probes_remain_bound_to_header_origin_and_query(self):
+        with patch("fetch.urllib3.HTTPSConnectionPool") as conn:
+            conn.return_value.request.return_value = response("<p>candidate</p>")
+            self.ctx.reader.read_script(Request(HOME, headers=(("Accept", "text/html"),)))
+            self.assertFalse(self.ctx.reader.reuse_probe(HOME, {}))
+            self.assertTrue(self.ctx.reader.reuse_probe(HOME, {"Accept": "text/html"}))
+            with patch("rule_context.MAX_NET_CALLS", 1):
+                for expr in ('baseUrl+"other"', '"https://other.example.org/?q="+encodeURIComponent(key)'):
+                    code = "@js:let u="+expr+""";java.ajax(u);
+                        try {java.ajax(baseUrl+"next")}catch(e){};u"""
+                    with self.assertRaisesRegex(Unsupported, "网络请求过多"):
+                        make_request(code, "搜索", declared=True)
