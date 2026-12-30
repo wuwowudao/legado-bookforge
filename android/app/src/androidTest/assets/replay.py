@@ -104,6 +104,13 @@ token = current.set(Session(home, "春天", False))
 try:
     assert calculate("java.get('key') + ':' + java.get('page')") == "春天:1"
     assert calculate("JSON.parse(result).name", '\ufeff{"name":"春天"}') == "春天"
+    assert calculate("""
+        const rows = [];
+        [["春天", 3, 5, 7]].forEach([name,a,b,c] => {
+            rows.push([name.length(), a+b+c]);
+        });
+        [rows, Object.keys(source.getLoginInfoMap())]
+    """) == [[[2, 15]], []]
     assert calculate("atob(btoa('abc'))") == "abc"
     # Larger than the V8 Binder budget. Must use the isolated socket worker.
     assert calculate("result.length", "x" * 300000) == 300000

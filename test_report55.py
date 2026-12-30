@@ -254,3 +254,36 @@ class DirectRegression(unittest.TestCase):
                 links(page, rule, TOC)
             with self.assertRaisesRegex(Unsupported, "网络请求过多"):
                 calculate(script)
+
+    def test_java_string_length_in_legacy_helper(self):
+        self.assertEqual(calculate("""
+            const hex = java.digestHex("example", "SHA-256");
+            const custom = {length() {return 17}};
+            [hex.length(), hex.length, custom.length(), "hex.length()"]
+        """), [64, 64, 17, "hex.length()"])
+
+    def test_integer_and_byte_slices_use_only_local_values(self):
+        self.assertEqual(calculate("""
+            var javaImport = new JavaImporter();
+            javaImport.importPackage(Packages.java.lang, Packages.java.util);
+            with (javaImport) {
+                [Integer.parseInt("-7F", 16), Integer.parseInt("42"),
+                 JString(Arrays.copyOfRange([65, 66, 67], 1, 3))]
+            }
+        """), [-127, 42, "BC"])
+        for s in ("12h", "2147483648", "-", "   1"):
+            with self.subTest(s=s), self.assertRaises(Unsupported):
+                calculate("Packages.java.lang.Integer.parseInt(result, 10)", s)
+        with self.assertRaises(Unsupported):
+            calculate("Packages.java.lang.System.getProperties()")
+
+    def test_legacy_bytes_keep_signed_indexing_and_wire_representation(self):
+        self.assertEqual(calculate("""
+            var javaImport = new JavaImporter();
+            javaImport.importPackage(Packages.java.lang, Packages.java.util);
+            with (javaImport) {
+                const text = "新".getBytes();
+                const b = Arrays.copyOfRange([65, 66, 67], 1, 3);
+                [text.length, text[0], Array.from(text), String(b), b[1], text]
+            }
+        """), [3, -26, [-26, -106, -80], "BC", 67, {"base64": "5paw"}])

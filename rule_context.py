@@ -92,6 +92,7 @@ _PACKAGES = {
 }
 _VALUE_ADAPTERS = {
     "java.lang.String": "JString",
+    "java.lang.Integer": "Integer",
     "java.util.Base64": "Base64",
     "java.util.ArrayList": "ArrayList",
     "java.util.HashMap": "HashMap",
@@ -107,19 +108,24 @@ _NUXT_INIT = "(globalThis.__NUXT__=__bfLiteral(result.match(/__NUXT__[^<]*/)[0])
 # Some Legado rules omit parentheses on callback array patterns. Match only
 # plain identifiers, leaving strings, comments and standard JS unchanged.
 _BINDING = r"[A-Za-z_$][\w$]{0,79}"
-_CALLBACK = re.compile(
+_LEGACY_CALL = re.compile(
     r"""'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`"""
     r"|//[^\r\n]*|/\*[\s\S]*?\*/"
     r"|(?P<method>\.(?:map|forEach)\(\s*)"
     rf"(?P<args>\[\s*{_BINDING}(?:\s*,\s*{_BINDING}){{1,7}}\s*\])(?=\s*=>)"
+    rf"|(?<![\w$.])(?P<receiver>{_BINDING})\.length\(\)"
 )
 
 
+def _adapt_call(match):
+    if match["method"]:
+        return f"{match['method']}({match['args']})"
+    if match["receiver"]:
+        return f"__bfLength({match['receiver']})"
+    return match[0]
+
+
 def adapt_script(script):
-    if "=>" in script and (".map(" in script or ".forEach(" in script):
-        script = _CALLBACK.sub(
-            lambda m: f"{m['method']}({m['args']})" if m['args'] else m[0], script
-        )
     helper_ref = (
         r"\beval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)"
     )
@@ -132,6 +138,8 @@ def adapt_script(script):
             script = re.sub(
                 helper_ref, lambda _: "\n" + scope.local_helper + "\n", script
             )
+    if ".length()" in script or ("=>" in script and (".map(" in script or ".forEach(" in script)):
+        script = _LEGACY_CALL.sub(_adapt_call, script)
     if "new JavaImporter" in script:
         script = re.sub(r"\bjavaImporter\b", "javaImport", script)
     if "Packages." in script:

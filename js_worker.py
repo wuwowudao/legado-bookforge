@@ -317,9 +317,20 @@ RUNTIME = r"""
       };
       const bytes64 = s => {
         const base64=String(s);
-        const v = {base64};
-        Object.defineProperty(v,"length",{get:()=>Math.floor(base64.replace(/[=\s]/g,"").length*3/4)});
-        return v;
+        // Keep the bridge payload data-only. Decode lazily for Java byte[]
+        // indexing, including signed bytes and Array.from on a returned value.
+        let data;
+        const length = Math.floor(base64.replace(/[=\s]/g,"").length*3/4);
+        return new Proxy({base64}, {get(target, prop) {
+          if (prop === "length") return length;
+          if (prop === "toString") return () => b64decode(base64);
+          if (typeof prop === "string" && /^(0|[1-9]\d{0,6})$/.test(prop)) {
+            if (+prop >= length) return undefined;
+            data ??= Int8Array.from(byteString(base64));
+            return data[prop];
+          }
+          return Reflect.get(target, prop);
+        }});
       };
       const strBytes = s => bytes64(b64encode(String(s)));
       const codec = (action,text,key,spec,iv="") =>
@@ -361,7 +372,7 @@ RUNTIME = r"""
           b64+=B64[(n>>18)&63]+B64[(n>>12)&63]+
             (i+1<bytes.length?B64[(n>>6)&63]:"=")+(i+2<bytes.length?B64[n&63]:"=");
         }
-        return {base64:b64};
+        return bytes64(b64);
       };
       // These are plain JavaScript value adapters. They have no class loader,
       // reflection, native callbacks, network access or persistent state.
@@ -369,7 +380,14 @@ RUNTIME = r"""
         const s = value?.base64 !== undefined ? b64decode(value.base64) : String(value);
         return new.target ? new String(s) : s;
       }
-      function ByteSpec(bytes) {return bytes;}
+      function ByteSpec(bytes) {
+        if (!Array.isArray(bytes) && !(bytes instanceof Int8Array)) return bytes;
+        if (bytes.length > 1100000) throw new RangeError();
+        for (const n of bytes) {
+          if (!Number.isInteger(n) || n < -128 || n > 255) throw new TypeError();
+        }
+        return byteValue(Array.from(bytes, n=>n&255));
+      }
       function HashMap() {
         const obj=Object.create(null);
         Object.defineProperties(obj,{put:{value:(k,v)=>obj[k]=v},get:{value:k=>obj[k]}});
@@ -381,7 +399,24 @@ RUNTIME = r"""
           getDecoder:()=>({decode:s=>bytes64(JString(s))}),
           decode:s=>bytes64(JString(s)), encodeToString:s=>s.base64, NO_WRAP:2,
         },
-        Arrays:{copyOfRange:(s,a,b)=>byteValue(byteString(s.base64).slice(a,b))},
+        Integer:{parseInt(value, radix=10) {
+          const text = String(value);
+          if (!Number.isInteger(radix) || radix < 2 || radix > 36 ||
+              !/^[+-]?[0-9A-Za-z]{1,64}$/.test(text)) throw new TypeError();
+          const digits = text.replace(/^[+-]/,"");
+          for (const ch of digits) {
+            if (Number.isNaN(Number.parseInt(ch, radix))) throw new TypeError();
+          }
+          const n = Number.parseInt(text, radix);
+          if (n < -2147483648 || n > 2147483647) throw new RangeError();
+          return n || 0;
+        }},
+        Arrays:{copyOfRange:(s,a,b)=>{
+          if (!Array.isArray(s)) return byteValue(byteString(s.base64).slice(a,b));
+          if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 ||
+              b < a || b > s.length || b-a > 1100000) throw new RangeError();
+          return ByteSpec(s.slice(a,b));
+        }},
         Cipher:{ENCRYPT_MODE:1,DECRYPT_MODE:2,getInstance(spec){
           let direction,key,iv;
           return {
@@ -512,6 +547,8 @@ RUNTIME = r"""
       }
       Object.assign(globalThis, env, {
         __bfData, __bfOrder, __bfFields, CryptoJS, __bfLegacy,
+        __bfLength: value => typeof value === "string" || value instanceof String
+          ? value.length : value.length(),
         __bfLiteral: text=>call("literal", String(text)),
         result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie, cache: {get, put},
         org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
