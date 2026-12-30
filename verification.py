@@ -29,6 +29,7 @@ from fetch import (
     PublicAddressUnavailable,
     Reader,
     Request,
+    RequestLimit,
     WebViewUnavailable,
     clean,
 )
@@ -492,7 +493,7 @@ def extend_toc(chapters, parsed, base, doc, ctx):
         seen.add(link)
         try:
             dest, next_doc = load_page(link, web, read)
-        except Unsupported:
+        except (RequestLimit, Unsupported):
             raise
         except Problem:
             break
@@ -584,7 +585,7 @@ def extend_content(content, parsed, base, doc, ctx):
         seen.add(link)
         try:
             dest, next_doc = load_page(link, web, read)
-        except Unsupported:
+        except (RequestLimit, Unsupported):
             raise
         except Problem:
             break
@@ -687,14 +688,14 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         except WebViewUnavailable as exc:
             raise Unsupported(str(exc)) from None
         if not text:
-            raise Mismatch("首章内容为空")
+            raise Mismatch("未提取到首章媒体内容" if kind in (1, 2, 4) else "首章内容为空")
         return None, f"首章正文非空 · {len(text)} 字（WebView）"
     if "content" not in parsed:
         ctx["linkOnly"] = True
         return None, "正文规则为空，按阅读使用章节链接，未请求正文"
     content = extract_content(doc, parsed)
     if not content:
-        raise Mismatch("首章内容为空")
+        raise Mismatch("未提取到首章媒体内容" if kind in (1, 2, 4) else "首章内容为空")
     if parsed.get("nextContentUrl"):
         content = extend_content(content, parsed, base, doc, ctx)
     if kind in (1, 2, 4):
@@ -929,6 +930,8 @@ def diagnose(exc, error):
         return "network", "dns"
     if isinstance(exc, FetchTimeout):
         return "network", "timeout"
+    if isinstance(exc, RequestLimit):
+        return "limit", "request_limit"
     if isinstance(exc, SiteLimit):
         return "site", "quota"
     if isinstance(exc, InteractionRequired):
@@ -988,6 +991,8 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             status, tag = "unsupported", "暂不支持"
         elif isinstance(exc, FetchTimeout):
             status, tag = "failed", "校验超时"
+        elif isinstance(exc, RequestLimit):
+            status, tag = "failed", "本次请求已达上限"
         elif isinstance(exc, SiteLimit):
             status, tag = "failed", "站点限流"
         elif isinstance(exc, ChapterUnavailable):
@@ -1056,7 +1061,7 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             other.update(firstSample=first, sampleKind="keyword", resampled=True)
             other["steps"][0]["note"] += " · 换关键词后通过"
             return other
-        if other.get("fault") in ("site", "network", "auth", "engine"):
+        if other.get("fault") in ("site", "network", "auth", "engine", "limit"):
             other["firstSample"] = first
             return other
         ctx["secondSample"] = {"stage": "搜索", "reasonCode": other.get("reasonCode")}
@@ -1091,7 +1096,7 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
                 other.pop("_page", None)
                 other.pop("_sample", None)
                 return other
-            if (other.get("fault") in ("auth", "network", "site", "engine")
+            if (other.get("fault") in ("auth", "network", "site", "engine", "limit")
                     and other.get("reasonCode") not in ("http_404", "chapter_unavailable")):
                 other["firstSample"] = first
                 other.pop("_page", None)
@@ -1202,6 +1207,8 @@ def verify(
         for mode in modes:
             part = branch(original, key, read, mode, opts, allow, changes, patch)
             results.append(part)
+            if part.get("reasonCode") == "request_limit":
+                break
             if opts["independent"] and read is not None:
                 # Entry points may use different endpoints and rule groups.
                 # Respect throttling, service unavailability and the shared deadline.
@@ -1256,7 +1263,7 @@ def verify(
     if errors:
         faults = list(dict.fromkeys(p.get("fault","unknown") for p in errors))
         result["faults"] = faults
-        result["fault"] = next(f for f in ("auth","network","site","engine","unknown","rule") if f in faults)
+        result["fault"] = next(f for f in ("auth","network","site","engine","limit","unknown","rule") if f in faults)
         result["repairable"] = faults == ["rule"] and not preflight
     if isinstance(network, AddressBook):
         result["networkEvents"] = network.events

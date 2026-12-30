@@ -86,6 +86,7 @@ final class NativeCheck extends LinearLayout {
                 case "auth": return prefix + "需要验证";
                 case "engine": return prefix + "工坊兼容性问题";
                 case "rule": return prefix + "书源规则失效";
+                case "limit": return prefix + "本次请求已达上限";
                 case "unknown": return prefix + "暂无法判定";
             }
             if (networkOnly) return prefix + "网络待复测";

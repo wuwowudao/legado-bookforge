@@ -389,6 +389,87 @@ class DirectRegression(unittest.TestCase):
                       "<div>" * 12 + "<a>章节</a>" * 40 + "</div>" * 13)
             self.assertEqual(calculate("headings(result)", nested), ["共用卷"] * 40)
 
+    def test_limit_counts_only_started_attempts_including_redirects(self):
+        reader = Reader()
+        reader.count = 22
+        with patch("fetch.download", side_effect=[
+            (Request(HOME+"target"), None), (HOME+"target", "<p>ok</p>")
+        ]) as send, patch("fetch.web_view") as render:
+            self.assertEqual(reader(HOME)[1].p.text, "ok")
+            self.assertEqual(reader.count, 24)
+            for req in (HOME+"other", Request(HOME, web_view=True)):
+                with self.assertRaisesRegex(Problem, "24 次"):
+                    reader(req)
+                self.assertEqual(reader.count, 24)
+            self.assertEqual(reader(HOME)[1].p.text, "ok")
+            self.assertEqual(send.call_count, 2)
+            render.assert_not_called()
+
+    def test_expired_deadline_does_not_count_an_unsent_request(self):
+        reader = Reader(timeout=-1)
+        with patch("fetch.download") as send:
+            with self.assertRaises(fetch.FetchTimeout):
+                reader(HOME)
+            self.assertEqual(reader.count, 0)
+            send.assert_not_called()
+
+    def test_budget_stop_distinct_from_site_quota_and_script_incompatibility(self):
+        for entry in ("/find", "@js:java.ajax(baseUrl)"):
+            with self.subTest(entry=entry), patch("fetch.download") as send:
+                reader = Reader()
+                reader.count = 24
+                self.source.update(searchUrl=entry, exploreUrl="/other")
+                result = verify(self.source, reader=reader, options={"independent": True})
+                self.assertEqual(result["fault"], "limit", result)
+                self.assertEqual(result["requestCount"], 24)
+                self.assertEqual(result["status"], "failed")
+                self.assertFalse(result["repairable"])
+                self.assertFalse(result["timeout"])
+                self.assertEqual([b["reasonCode"] for b in result["branches"]], ["request_limit"])
+                self.assertEqual(result["steps"][-1]["reasonCode"], "request_limit")
+                send.assert_not_called()
+
+    def test_discovery_stops_after_search_reaches_shared_request_limit(self):
+        self.source["exploreUrl"] = "/explore"
+        reader = Reader()
+        reader.count = 23
+        with patch("fetch.download", return_value=(HOME+"find", LIST)) as send:
+            result = verify(self.source, reader=reader, options={
+                "independent": True, "info": False, "category": False, "content": False,
+            })
+            self.assertEqual(result["fault"], "limit", result)
+            self.assertEqual(result["requestCount"], 24)
+            self.assertEqual(result["completedSteps"], 1)
+            self.assertEqual(result["branches"][0]["status"], "passed")
+            self.assertEqual(result["branches"][1]["reasonCode"], "request_limit")
+            self.assertEqual(send.call_count, 1)
+
+    def test_content_pagination_limit_does_not_silently_pass_partial_text(self):
+        self.source["ruleContent"]["nextContentUrl"] = "a.next@href"
+        reader = Reader()
+        reader.count = 21
+        with patch("fetch.download", side_effect=[
+            (HOME+"find", LIST), (HOME+"novel/1", DETAIL),
+            (HOME+"novel/a", '<div id="content">春天来了。</div><a class="next" href="b">继续</a>'),
+        ]) as send:
+            result = verify(self.source, reader=reader, options={"independent": True})
+            self.assertEqual(result.get("fault"), "limit", result)
+            self.assertEqual(result["completedSteps"], 3)
+            self.assertEqual(send.call_count, 3)
+
+    def test_missing_media_is_not_a_confirmed_broken_text_rule(self):
+        self.source["bookSourceType"] = 4
+        self.source["ruleContent"]["content"] = "@js:''"
+        with patch("fetch.download", side_effect=[
+            (HOME+"find", LIST), (HOME+"novel/1", DETAIL),
+            (HOME+"novel/a", '<div>页面中没有媒体地址</div>'),
+        ]):
+            result = verify(self.source, options={"independent": True})
+            self.assertEqual(result.get("fault"), "unknown", result)
+            self.assertIn("未提取到首章媒体内容", result["error"])
+            self.assertEqual(result["completedSteps"], 3)
+            self.assertFalse(result["repairable"])
+
     def test_search_reuses_the_rules_own_probed_page_without_an_extra_get(self):
         self.source["searchUrl"] = """@js:
             let found = "";

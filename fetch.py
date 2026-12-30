@@ -34,6 +34,10 @@ class FetchTimeout(Problem):
     pass
 
 
+class RequestLimit(Problem):
+    """Local verification budget, distinct from a site's quota or a timeout."""
+
+
 class PublicAddressUnavailable(Problem):
     """The current network did not supply a usable public address."""
 
@@ -738,6 +742,8 @@ def literal_book_data(text):
 
 
 class Reader:
+    MAX_REQUESTS = 24
+
     def __init__(self, timeout=44):
         self.cache = {}
         self._page_probes = set()
@@ -746,6 +752,13 @@ class Reader:
         self.count = 0
         self.structured = False
         self.public_dns = False
+
+    def _begin_attempt(self):
+        if time.monotonic() >= self.end:
+            raise FetchTimeout("已达到单站时间上限")
+        if self.count >= self.MAX_REQUESTS:
+            raise RequestLimit(f"本次检验已用完 {self.MAX_REQUESTS} 次请求，当前步骤未完成")
+        self.count += 1
 
     def reuse_probe(self, url, headers):
         """Reuse an exact, validated GET, never an attachment or a form."""
@@ -773,11 +786,7 @@ class Reader:
         for _ in range(5):
             if request in self.cache:
                 return self.cache[request]
-            self.count += 1
-            if time.monotonic() > self.end:
-                raise FetchTimeout("已达到单站时间上限")
-            if self.count > 24:
-                raise Problem("已达到单站请求上限")
+            self._begin_attempt()
             if self.public_dns:
                 dest, html = download(request, self.end, self.addresses, public_dns=True)
             else:
@@ -828,11 +837,7 @@ class Reader:
         if request in self.cache:
             return self.cache[request]
         if request.body is None:
-            if time.monotonic() > self.end:
-                raise FetchTimeout("已达到单站时间上限")
-            if self.count >= 24:
-                raise Problem("已达到单站请求上限")
-            self.count += 1
+            self._begin_attempt()
             try:
                 html = web_view(request.url, request.web_js, request.wait_ms)
             except PublicAddressUnavailable:

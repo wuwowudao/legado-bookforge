@@ -169,6 +169,7 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
     const http = /\bHTTP ([1-5]\d\d)\b/.exec(error);
     if (http) return "HTTP " + http[1];
     for (const [pattern, reason] of [
+      [/本次检验已用完 [0-9]+ 次请求/, "本次请求已达上限"],
       [/超时/, "超时"],
       [/证书|握手/, "证书或握手失败"],
       [/fake-ip|虚拟组网/, "代理地址"],
@@ -184,7 +185,7 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
       [/WebView/, "页面渲染"],
       [/数据转换|字符编码/, "数据格式"],
       [/动态执行|受限系统|缺少接口|隔离脚本|脚本库/, "脚本接口"],
-      [/脚本字段|未匹配|未取到|为空|没有可读|列表匹配|缺失/, "未提取到字段"],
+      [/脚本字段|未匹配|未取到|未提取到|为空|没有可读|列表匹配|缺失/, "未提取到字段"],
       [/公开搜索|POST/, "表单限制"],
       [/本机引擎/, "本机引擎"],
       [/连接|请求失败/, "网络或本机服务"],
@@ -192,8 +193,8 @@ window.bookforgeDiagnostics = async (selected, all, full = false) => {
     return "其他";
   };
   const allow = (s, values) => values.includes(s) ? s : undefined;
-  const fault = s => allow(s, ["network", "site", "auth", "engine", "rule", "unknown"]);
-  const reason = s => typeof s === "string" && /^(dns|timeout|quota|refused|chapter_unavailable|empty_search|response_type|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
+  const fault = s => allow(s, ["network", "site", "auth", "engine", "limit", "rule", "unknown"]);
+  const reason = s => typeof s === "string" && /^(dns|timeout|quota|request_limit|refused|chapter_unavailable|empty_search|response_type|missing|single_sample|two_samples|http_[1-5]\d\d|interaction|tls|connection|webview|unsupported|insufficient)$/.test(s) ? s : undefined;
   const network = events => (events || []).slice(0, 240).map(e => ({
     类型: allow(e.kind, ["dns", "request"]),
     入口: stage(e.mode), 阶段: stage(e.stage),

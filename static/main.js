@@ -72,6 +72,7 @@ const states = {
   auth: "需登录或验证",
   engine: "工坊兼容问题",
   rule: "书源规则异常",
+  limit: "本次请求已达上限",
   unknown: "暂无法判定",
   partial: "部分入口通过",
   resampled: "换样本后通过",
@@ -766,7 +767,7 @@ function networkOnly(r) {
   return errors.length > 0 && errors.every(b =>
     /域名只返回内网或无效地址|域名解析失败|未取得公网地址|禁止访问本机、内网和保留地址/.test(b.error));
 }
-const issueTypes = ["network", "site", "auth", "engine", "rule", "unknown"];
+const issueTypes = ["network", "site", "auth", "engine", "limit", "rule", "unknown"];
 function rowState(r) {
   if (hasIssue(r) && issueTypes.includes(r.fault)) return r.fault;
   if (networkOnly(r)) return "network";
@@ -1061,6 +1062,8 @@ $("list").onclick = (e) => {
      ${chips(tagsOf(r))}
      ${r.deviceAt ? "<p>阅读客户端回执 · " + safe(new Date(r.deviceAt).toLocaleString("zh-CN")) + "<br>按手机端设置执行，重新检验将使用网页端。</p>" : ""}
      ${r.firstTimeout ? "<p>首轮超时，已复测一次。以下为复测结果。<br>首轮记录　" + safe(r.firstTimeout.error || "请求超时") + "</p>" : ""}
+     ${r.faults?.includes("limit") && r.options?.search && r.options?.discovery && r.input.searchUrl && r.input.exploreUrl
+       ? "<p>搜索和发现共用 24 次请求。可在校验项目中只勾选一个入口，再点「重新直检」。结果只代表所选入口。</p>" : ""}
      ${r.timeout ? "<p>当前网络或设备未在时限内完成检验。可单条重试。</p>" : ""}
      ${r.error ? "<p><strong>停止原因</strong>　" + safe(r.error) + "</p>" : ""}
      ${technicalSummary(r)}

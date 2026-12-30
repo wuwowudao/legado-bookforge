@@ -227,6 +227,18 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
     send.assert_not_called()
     public.assert_not_called()
 
+# Both app paths share one request budget. Blocked attempts must not
+# become extra traffic, DNS errors or a false script incompatibility.
+with patch.object(Reader, "MAX_REQUESTS", 1), \
+        patch("fetch.download", return_value=(home+"find", pages[home])) as send:
+    normal = run("check", source=two, options={"independent": True})
+    native = json.loads(native_direct(json.dumps(two), ""))
+    for record in (normal, native):
+        assert record["fault"] == "limit" and record["status"] == "failed", record
+        assert "已用完 1 次请求" in record["error"]
+    assert normal["requestCount"] == 1 and send.call_count == 2
+    assert normal["branches"][0]["reasonCode"] == "request_limit"
+
 # Validate the actual DNS message parser without sending a domain off-device.
 import dns.message
 import dns.rrset

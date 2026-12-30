@@ -16,7 +16,7 @@ from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 from bs4.formatter import HTMLFormatter
 from bs4.dammit import EntitySubstitution
 
-from fetch import FetchTimeout, Problem, PublicAddressUnavailable, Reader
+from fetch import FetchTimeout, Problem, PublicAddressUnavailable, Reader, RequestLimit
 
 
 class ScriptFetchError(Problem):
@@ -706,7 +706,7 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
     try:
         dest, doc = (reader.read_script(request) if hasattr(type(reader), "read_script")
                      else reader(request))
-    except (FetchTimeout, PublicAddressUnavailable, Unsupported):
+    except (FetchTimeout, PublicAddressUnavailable, RequestLimit, Unsupported):
         raise
     except Problem as exc:
         raise ScriptFetchError(f"脚本请求失败：{exc}") from None
