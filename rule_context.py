@@ -50,6 +50,7 @@ class Session:
     reader: object = None
     mode: str = ""
     entry_redirect: str = ""
+    sampling_toc: bool = False
 
     def __post_init__(self):
         self.env.update(
@@ -972,7 +973,15 @@ def calculate(script, result="", *, root=None, rows=None):
             if request.get("kind") in ("ajax", "connect", "post", "webView"):
                 net_calls += 1
                 if net_calls > MAX_NET_CALLS:
-                    raise Unsupported("脚本网络请求过多")
+                    limit = Unsupported("脚本网络请求过多")
+                    if not (ctx.sampling_toc and request.get("kind") == "ajax"
+                            and "catch" in body and not host.get("ajaxExhausted")):
+                        raise limit
+                    # Only the rule can decide how to stop iterating. Never
+                    # fabricate a response or send a request past the limit.
+                    host["ajaxExhausted"] = True
+                    optional_error = limit
+                    continue
             try:
                 host[key] = _host_value(ctx, request, root)
             except ScriptFetchError as exc:
@@ -996,6 +1005,10 @@ def calculate(script, result="", *, root=None, rows=None):
             raise Unsupported("脚本变量超出上限")
         if optional_error is not None and not out:
             raise optional_error
+        if host.get("ajaxExhausted"):
+            if not isinstance(out, list):
+                raise optional_error
+            feature("目录按已获取的章节抽样")
         ctx.variables = variables
         return out
     raise Unsupported("脚本调用接口的次数超过上限")

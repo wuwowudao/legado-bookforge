@@ -222,3 +222,35 @@ class DirectRegression(unittest.TestCase):
         """)
         self.assertEqual(bytes(n & 255 for n in signed), base64.b64decode(encoded))
         self.assertTrue(all(-128 <= n < 128 for n in signed))
+
+    def test_toc_sample_can_stop_optional_probes_at_budget(self):
+        from verification import TOC, links
+
+        script = """
+            const items = [];
+            for (let page=1; page<=20; page++) {
+                try {
+                    let html = java.ajax(baseUrl + "check/" + page);
+                    if (html.includes("valid"))
+                        items.push({name: "chapter " + page, url: "/read/" + page});
+                } catch (e) { break; }
+            }
+            items
+        """
+        rule = {"chapterList": parse("<js>" + script + "</js>"),
+                "chapterName": parse("$.name", True), "chapterUrl": parse("$.url", True)}
+        page = (HOME, BeautifulSoup("<p>catalog</p>", "html.parser"))
+        with patch("rule_context.MAX_NET_CALLS", 2), \
+                patch("rule_context._script_fetch", return_value="valid") as read:
+            self.assertEqual(links(page, rule, TOC), [("chapter 1", HOME + "read/1")])
+            self.assertEqual(read.call_count, 2)
+            self.assertIn("目录按已获取的章节抽样", self.ctx.features)
+            # Do not truncate a full catalog, accept empty fallback, or
+            # apply a catalog shortcut to the next script in the same session.
+            with self.assertRaisesRegex(Unsupported, "网络请求过多"):
+                links(page, rule, TOC, single=False)
+            read.return_value = "empty"
+            with self.assertRaisesRegex(Unsupported, "网络请求过多"):
+                links(page, rule, TOC)
+            with self.assertRaisesRegex(Unsupported, "网络请求过多"):
+                calculate(script)

@@ -50,6 +50,9 @@ RUNTIME = r"""
           if (kind === "ajax" && host[key]?.unavailable) throw Error("Text unavailable");
           return host[key];
         }
+        // After the catalog sample budget, keep cached pages readable.
+        // New probes are local failures the rule may explicitly handle.
+        if (kind === "ajax" && host.ajaxExhausted) throw Error("Catalog sample limit");
         // User try/catch must not swallow the request to the host.
         pending ??= {kind, payload};
         throw new Error("Host request pending");

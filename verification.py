@@ -239,7 +239,16 @@ TOC = ("chapterList", "chapterName", "chapterUrl")
 
 def links(page, rule, names, single=True, *, skip_book=None):
     base, doc = page
-    rows = select(doc, rule[names[0]])
+    session = current.get()
+    if session and session.independent and names == TOC and single and not rule.get("reverse"):
+        previous = session.sampling_toc
+        session.sampling_toc = True
+        try:
+            rows = select(doc, rule[names[0]])
+        finally:
+            session.sampling_toc = previous
+    else:
+        rows = select(doc, rule[names[0]])
     if rule.get("reverse"):
         rows.reverse()
     result = []
