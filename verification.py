@@ -349,16 +349,30 @@ def links(page, rule, names, single=True, *, skip_book=None):
     return result
 
 
+def uses_book_kind(source):
+    """Only parse or run kind rules when a template or script reads book.kind."""
+    for field in ("searchUrl", "exploreUrl"):
+        if "book.kind" in string(source, field):
+            return True
+    for group in ("ruleSearch", "ruleExplore", "ruleBookInfo", "ruleToc", "ruleContent"):
+        if "book.kind" in json.dumps(section(source, group), ensure_ascii=False):
+            return True
+    return False
+
+
 def compile_rules(source, listing, ctx, opts):
     kind = book_kind(source)
-    stages = [(listing, (*BOOK, "kind"))]
+    kind_needed = bool(opts["independent"]) and uses_book_kind(source)
+    stages = [(listing, (*BOOK, "kind") if kind_needed else BOOK)]
     if opts["info"]:
         info = section(source, "ruleBookInfo")
-        info_keys = ["init", "name", "kind", "downloadUrls" if kind == 3 else "tocUrl"]
+        info_keys = ["init", "name", "downloadUrls" if kind == 3 else "tocUrl"]
+        if kind_needed or "@put" in string(info, "kind"):
+            info_keys.append("kind")
         # Some sources store book variables in fields that are not otherwise
         # needed to locate the catalog. Evaluate those fields for @put only.
         info_keys += [
-            key for key in ("author", "kind", "lastChapter", "intro", "wordCount", "coverUrl")
+            key for key in ("author", "lastChapter", "intro", "wordCount", "coverUrl")
             if "@put" in string(info, key)
         ]
         stages.append(
