@@ -108,10 +108,19 @@ def clean(url):
                       else "请使用公开的 HTTP(S) 网址，仅支持 80 和 443 端口") from None
 
 
+FAKE_IP_POOLS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("2001:2::/48"),
+)
 PROXY_POOLS = (
-    (ipaddress.ip_network("198.18.0.0/15"), "代理的 fake-ip 虚拟地址"),
+    (FAKE_IP_POOLS[0], "代理的 fake-ip 虚拟地址"),
+    (FAKE_IP_POOLS[1], "代理的 fake-ip 虚拟地址"),
     (ipaddress.ip_network("100.64.0.0/10"), "代理或虚拟组网地址"),
 )
+
+
+def _fake_ip(address):
+    return any(address in pool for pool in FAKE_IP_POOLS)
 
 
 def _is_public(ip):
@@ -382,11 +391,11 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=N
     if allowed:
         return public
     # A system HTTP proxy resolves the host itself; its local fake-ip answers
-    # (198.18.0.0/15) are only placeholders. The request still goes to the
+    # (198.18.0.0/15 and 2001:2::/48) are only placeholders. The request still goes to the
     # proxy by hostname and keeps normal TLS checks, so no extra resolver or
     # pinned public address is needed. Private and carrier addresses stay blocked.
     if (proxy_route and not pinned and addresses
-            and all(ip in PROXY_POOLS[0][0] for ip in addresses)):
+            and all(_fake_ip(ip) for ip in addresses)):
         return tuple(str(ip) for ip in addresses)
     if pinned and _dns_name(host):
         fresh = next(_recover(host, phone_deadline, dns_deadline, book), ())
@@ -405,6 +414,9 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=N
     for pool, label in PROXY_POOLS:
         if all(ip in pool for ip in addresses):
             raise PublicAddressUnavailable(f"域名解析到{label}（{pool}），未取得公网地址")
+    if addresses and all(_fake_ip(ip) for ip in addresses):
+        raise PublicAddressUnavailable(
+            "域名解析到代理的 fake-ip 虚拟地址（198.18.0.0/15、2001:2::/48），未取得公网地址")
     if not _dns_name(host):
         raise Problem("此地址指向本机或内网，只能检验公开网站")
     if public:

@@ -27,15 +27,6 @@ FIELDS = {
         "imageDecode",
     ),
 }
-HEADERS = {
-    "user-agent",
-    "accept",
-    "accept-language",
-    "referer",
-    "origin",
-    "x-requested-with",
-}
-
 
 def project(item):
     source = {
@@ -70,21 +61,11 @@ def project(item):
         )
     ):
         source["bookSourceComment"] = comment
-    raw = item.get("header")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (ValueError, RecursionError):
-            raw = None
-    if isinstance(raw, dict):
-        source["safeHeaders"] = {
-            name: v
-            for name, v in raw.items()
-            if name.lower() in HEADERS
-            and isinstance(v, str)
-            and len(v) <= 1024
-            and not re.search(r"[\r\n]|@js:|<js>", v, re.I)
-        }
+    from requests_legacy import public_headers
+
+    headers = public_headers(item.get("header"), item.get("bookSourceUrl") or "")
+    if headers:
+        source["safeHeaders"] = headers
     for field, names in FIELDS.items():
         obj = item.get(field)
         if isinstance(obj, dict):

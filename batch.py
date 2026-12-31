@@ -110,30 +110,13 @@ def portion(entries, selection):
 
 
 def project(source):
+    from requests_legacy import public_headers
+
     data = source.copy()
     data.pop("safeHeaders", None)
-    h = source.get("header")
-    if isinstance(h, str):
-        try:
-            h = json.loads(h)
-        except (ValueError, RecursionError):
-            h = None
-    if isinstance(h, dict):
-        data["safeHeaders"] = {
-            k: v
-            for k, v in h.items()
-            if k.lower()
-            in {
-                "user-agent",
-                "accept",
-                "accept-language",
-                "referer",
-                "origin",
-                "x-requested-with",
-            }
-            and isinstance(v, str)
-            and not re.search(r"[\r\n]|@js:|<js>", v, re.IGNORECASE)
-        }
+    headers = public_headers(source.get("header"), source.get("bookSourceUrl") or "")
+    if headers:
+        data["safeHeaders"] = headers
     return data
 
 

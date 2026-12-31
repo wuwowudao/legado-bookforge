@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.8">正式版 v0.7.8</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.8/legado-bookforge-0.7.8.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.8/legado-bookforge-0.7.8.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.9">正式版 v0.7.9</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.9/legado-bookforge-0.7.9.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.9/legado-bookforge-0.7.9.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 2. 点 **工坊直检**，工坊会按勾选的项目联网检查，无需打开阅读。直检会替换当前筛选范围内所有页的旧结果。
 3. 点 **导出书源**。打开阅读，进入 **书源管理 → 本地导入**，选择刚导出的 JSON。
 
-如果旧报告提示无法解析 XPath、发现列表、JSON5 参数或入口模板，或代理的 fake-ip 让检验停在域名解析，升级到 v0.7.8 后点 **仅复测异常**。新版能跳过部分列表的标题行、按原域名经系统 HTTP 代理请求，也能识别几种旧书源中的格式错误。
+如果旧报告提示无法解析 XPath、发现列表、JSON5 参数或入口模板，或代理的 fake-ip 让检验停在域名解析，升级到 v0.7.9 后点 **仅复测异常**。新版能识别 IPv6 fake-ip、读取静态 `@js` 请求头、保留 WebView 链接选项，也能修正旧搜索表单的分页后缀和书籍类型变量。
 
 ### 怎样看检验结果
 
@@ -62,7 +62,7 @@
 - **仅预检规则** 不访问网站。要验证书源能否打开，请点 **工坊直检**。
 - **导出报告** 可选全部、仅异常或当前筛选，含网址和检验详情。导入阅读请用 **导出书源** 生成的文件。
 
-**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.8 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
+**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.9 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
 
 **开代理后全都失败怎么办？** 点 **检测当前网络**。如果代理返回 fake-ip 虚拟地址，工坊会按原域名经系统 HTTP 代理请求，并保留 HTTPS 证书校验；需要固定到已核对的公网地址时，了解域名查询的隐私说明后可开启 **备用 DNS** 并复测。点单条查看实际错误。「请求头」「正则替换」是用到的规则功能。
 

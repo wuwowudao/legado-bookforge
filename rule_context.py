@@ -327,9 +327,9 @@ def check_script(script, *, library=False):
     feature("JavaScript")
 
 
-MAX_HOST_CALLS = 32
-HOST_TIMEOUT = 25.0
-MAX_NET_CALLS = 6
+MAX_HOST_CALLS = 128
+HOST_TIMEOUT = 40.0
+MAX_NET_CALLS = 12
 
 _SCRIPT_ERRORS = {
     "json": "脚本收到的内容不是有效 JSON，请核对接口返回格式",
@@ -732,8 +732,10 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
                 else "application/x-www-form-urlencoded",
             )
             request = Request(target, body.encode("utf-8"), tuple(fields.items()))
-    # The same allowlist and same-site boundary apply to in-rule requests.
-    if urlsplit(target).hostname == urlsplit(ctx.base).hostname and (
+    # The same allowlist and host boundary apply to in-rule requests.
+    from requests_legacy import headers_allowed
+
+    if headers_allowed(urlsplit(target).hostname, urlsplit(ctx.base).hostname) and (
         ctx.source_headers or extra
     ):
         from requests_legacy import headers
@@ -766,7 +768,8 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
     feature("脚本请求")
     if metadata:
         if (ctx.independent and body is None and ctx.mode == "搜索" and dest != target
-                and clean(ctx.base) == target and urlsplit(dest).scheme == "https"
+                and clean(ctx.base) == target
+                and (urlsplit(dest).scheme == "https" or urlsplit(target).scheme == "http")
                 and urlsplit(dest).path in ("", "/") and not urlsplit(dest).query):
             ctx.entry_redirect = clean(dest)
         return {"body": text, "url": dest, "redirected": dest != target}

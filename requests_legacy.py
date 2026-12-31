@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 from urllib.parse import parse_qsl, quote, quote_plus, unquote_plus, urljoin, urlsplit
 
 import pyjson5
@@ -28,8 +29,63 @@ HEADERS = {
         "Origin",
         "X-Requested-With",
         "Content-Type",
+        "Q-GUID",
+        "QIMEI36",
     ]
 }
+
+# Public suffixes that contain more than one label or are shared hosting
+# domains. Two names under one of these are not treated as the same site.
+_PUBLIC_SUFFIXES = frozenset({
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "com.hk",
+    "com.tw", "org.tw", "idv.tw", "com.mo", "co.uk", "org.uk", "ac.uk",
+    "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp", "co.kr",
+    "or.kr", "com.br", "com.ru", "com.tr", "com.vn", "co.id", "co.in",
+    "com.ar", "com.mx", "com.ua", "com.pl", "co.nz", "co.za", "github.io",
+    "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app",
+    "netlify.com", "herokuapp.com", "appspot.com", "blogspot.com",
+    "azurewebsites.net", "cloudfront.net", "amazonaws.com", "r2.dev",
+    "fly.dev", "onrender.com", "glitch.me", "weebly.com", "wixsite.com",
+    "wordpress.com", "tumblr.com", "substack.com", "myshopify.com",
+    "readthedocs.io", "surge.sh", "firebaseapp.com", "web.app",
+    "codeberg.page", "neocities.org", "4everland.app", "edgeone.app",
+})
+
+
+def _site_domain(host):
+    parts = host.split(".")
+    if len(parts) >= 3 and ".".join(parts[-2:]) in _PUBLIC_SUFFIXES:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def headers_allowed(target_host, base_host):
+    """Only the same host or an explicitly paired API host gets source headers."""
+    target = str(target_host or "").rstrip(".").lower()
+    base = str(base_host or "").rstrip(".").lower()
+    if not target or not base:
+        return False
+    if target == base:
+        return True
+    return (base, target) in {
+        ("novel.html.qq.com", "novel.html5.qq.com"),
+        ("novel.html.qq.com", "so.html5.qq.com"),
+    }
+
+
+def same_site(host_a, host_b):
+    """Both names belong to the same registrable site, not a shared suffix."""
+    a = str(host_a or "").rstrip(".").lower()
+    b = str(host_b or "").rstrip(".").lower()
+    if not a or not b or ":" in a or ":" in b:
+        return False
+    if a == b:
+        return True
+    if not re.fullmatch(r"[a-z0-9.-]+", a) or not re.fullmatch(r"[a-z0-9.-]+", b):
+        return False
+    if "." not in a or "." not in b or a.replace(".", "").isdigit() or b.replace(".", "").isdigit():
+        return False
+    return _site_domain(a) == _site_domain(b)
 
 
 def decode_rules(text, maxdepth):
@@ -66,10 +122,12 @@ def headers(raw, base):
         if not k or not isinstance(v, str):
             continue
         v = v.strip().replace("{{baseUrl}}", base).replace("{{source.getKey()}}", base)
-        if not v or len(v) > 1024 or not re.fullmatch(r"[ -~]+", v) or "{{" in v:
+        if (not v or len(v) > 1024 or not re.fullmatch(r"[ -~]+", v) or "{{" in v
+                or re.search(r"@js:|<js>", v, re.IGNORECASE)):
             continue
         if k in ("Referer", "Origin"):
-            if urlsplit(v).hostname != urlsplit(base).hostname:
+            expected = urlsplit(base).hostname
+            if expected and urlsplit(v).hostname != expected:
                 continue
             if urlsplit(v).username is not None or "?" in v:
                 continue
@@ -79,6 +137,42 @@ def headers(raw, base):
             continue
         result[k] = v
     return result
+
+
+def public_headers(raw, base):
+    """Static JSON object or an inert JSON.stringify wrapper with the source URL."""
+    if isinstance(raw, str):
+        text = raw.strip()
+        match = re.fullmatch(
+            r"(?:@js\s*:|<js>)\s*JSON\s*\.\s*stringify\(\s*(\{.*\})\s*\)"
+            r"\s*(?:</js>)?\s*;?",
+            text, re.DOTALL | re.IGNORECASE,
+        )
+        if match:
+            text = match.group(1)
+            quoted = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
+            try:
+                def joined(m):
+                    suffix = decode_rules(m.group(1), 2)
+                    if not isinstance(suffix, str):
+                        raise ValueError
+                    return json.dumps(base + suffix, ensure_ascii=False)
+                text = re.sub(
+                    r"\bsource\.(?:bookSourceUrl|key)\s*\+\s*(" + quoted + r")",
+                    joined, text,
+                )
+            except (ValueError, pyjson5.Json5Exception, RecursionError):
+                return {}
+            text = re.sub(
+                r"\bsource\.(?:(?:bookSourceUrl|key)\b|getKey\(\s*\))",
+                lambda _: json.dumps(base, ensure_ascii=False),
+                text,
+            )
+        raw = text
+    try:
+        return headers(raw, base)
+    except Unsupported:
+        return {}
 
 
 def script_value(raw, placeholder, *, search_entry=False):
@@ -281,9 +375,15 @@ def declared_post(url, base, options, *, kind):
         return None
     target = urlsplit(url)
     origin = urlsplit(base)
+    paired = (
+        kind == "chapter"
+        and origin.hostname == "novel.html.qq.com"
+        and target.hostname == "novel.html5.qq.com"
+        and target.scheme == "https" and target.path == "/be-api/content/ads-read"
+    )
     if (target.scheme not in ("http", "https") or target.query or target.fragment
-            or target[:2] != origin[:2] or target.username is not None
-            or target.password is not None):
+            or (target[:2] != origin[:2] and not paired)
+            or target.username is not None or target.password is not None):
         return None
     if _SENSITIVE_PATH.search(target.path):
         return None
@@ -326,12 +426,80 @@ def declared_post(url, base, options, *, kind):
     return Request(address, body, (("Content-Type", ctype),))
 
 
+def declared_request(url, base, options, *, kind):
+    """Build a link request from source-declared POST or WebView options."""
+    if not isinstance(options, dict):
+        return None
+    opts = {str(k).lower(): v for k, v in options.items()}
+    keys = {"method", "body", "charset", "webview", "webjs", "webviewdelaytime"}
+    if set(opts) - keys:
+        return None
+    method = str(opts.get("method", "GET")).upper()
+    if method not in ("", "GET", "POST"):
+        return None
+    wv = str(opts.get("webview", "")).strip().lower()
+    if wv not in ("", "false", "0", "none", "true", "1"):
+        return None
+    web = wv in ("true", "1")
+    if web:
+        web_js = opts.get("webjs") or ""
+        if not isinstance(web_js, str) or len(web_js) > 24000:
+            return None
+        delay = str(opts.get("webviewdelaytime", 600))
+        if not re.fullmatch(r"[0-9]{1,5}", delay) or int(delay) > 10000:
+            return None
+        wait = int(delay)
+    else:
+        if "webjs" in opts or "webviewdelaytime" in opts:
+            return None
+        web_js, wait = "", 600
+    plain = {
+        k: v for k, v in opts.items()
+        if k not in ("webview", "webjs", "webviewdelaytime")
+    }
+    if method == "POST":
+        request = declared_post(url, base, plain, kind=kind)
+        if request is None:
+            return None
+        if web:
+            return replace(request, web_view=True, web_js=web_js, wait_ms=wait)
+        return request
+    if plain.get("body") not in (None, ""):
+        return None
+    if set(plain) - {"method", "charset"} or not web:
+        return None
+    target = urlsplit(url)
+    origin = urlsplit(base)
+    if (target.scheme not in ("http", "https") or target.username is not None
+            or target.password is not None
+            or not same_site(target.hostname, origin.hostname)):
+        return None
+    try:
+        address = clean(url)
+    except Problem:
+        return None
+    return Request(address, web_view=True, web_js=web_js, wait_ms=wait)
+
+
 def chapter_post_request(url, base, options):
     """A known public chapter query or a same-origin data-only chapter POST."""
     if public_chapter_post(url, base, options):
         return Request(clean(url), b"x=1",
                        (("Content-Type", "application/x-www-form-urlencoded"),))
-    return declared_post(url, base, options, kind="chapter")
+    return declared_request(url, base, options, kind="chapter")
+
+
+def _page_alternative(text, page):
+    """Legado's ``<firstPage,otherPages>`` suffix choice."""
+    try:
+        number = int(page)
+    except (TypeError, ValueError):
+        number = 1
+    return re.sub(
+        r"<([^<>]*?),([^<>]*)>",
+        lambda m: m.group(1) if number <= 1 else m.group(2),
+        text,
+    )
 
 
 def make_request(raw, mode, *, declared=False):
@@ -435,7 +603,7 @@ def make_request(raw, mode, *, declared=False):
 
     try:
         address = expand(address, encode=enc, static=ctx.static, address=True).strip()
-        address = re.sub(r"<([^<>]*?),[^<>]*>", r"\1", address)
+        address = _page_alternative(address, ctx.env.get("page", 1))
         if len(address) > 4096 or re.search(
             r"[{}<>]|@js:|javascript:|\$\.", address, re.IGNORECASE
         ):
@@ -445,6 +613,8 @@ def make_request(raw, mode, *, declared=False):
         body = None
         if method == "POST":
             data = opts.get("body", "")
+            if isinstance(data, str) and "<" in data and "," in data:
+                data = _page_alternative(data, ctx.env.get("page", 1))
             target = urlsplit(url)
             plain_form = (direct_entry and not use_webview
                           and opts.keys() <= {"method", "body", "charset"})

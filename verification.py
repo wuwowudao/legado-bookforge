@@ -37,10 +37,12 @@ from media import detect_media
 from requests_legacy import (
     catalog_request,
     chapter_post_request,
-    declared_post,
+    declared_request,
     decode_rules,
     headers,
     make_request,
+    public_headers,
+    headers_allowed,
     script_value,
     split_options,
 )
@@ -110,6 +112,9 @@ def string(obj, key, required=False):
 
 
 LINK_OPTIONS = re.compile(r",\s*\{.*\}\s*$", re.DOTALL)
+WEBVIEW_OPTION = re.compile(
+    r"""(?i)["']?webview["']?\s*:\s*(?:true|1|["']true["'])"""
+)
 LINK_FIELDS = ("bookUrl", "chapterUrl", "tocUrl", "nextTocUrl", "nextContentUrl")
 
 
@@ -273,16 +278,32 @@ def links(page, rule, names, single=True, *, skip_book=None):
         name = value(row, rule[names[1]])
         if not name:
             continue
+        if names == BOOK and session is not None:
+            session.env["book"]["name"] = name
+            if rule.get("kind"):
+                try:
+                    kind = value(row, rule["kind"])
+                except (ValueError, RecursionError):
+                    kind = ""
+                if kind:
+                    session.env["book"]["kind"] = kind
         href = value(row, rule[names[2]]) if names[2] in rule else ""
-        post = None
+        options = None
         if href:
+            if names in (BOOK, TOC) and session and session.independent:
+                options = rule.get(names[2] + "Options")
             # Keep the URL as the identity, even when the rule or TOC row
-            # declares a POST. Check the selected link before I/O.
-            if (names in (BOOK, TOC) and session and session.independent
-                    and LINK_OPTIONS.search(href) and re.search(r"(?i)\bPOST\b", href)):
-                urlpart, options = split_options(href)
-                if str(options.get("method", "")).upper() == "POST":
-                    post = options
+            # declares a POST or WebView. Check the selected link before I/O.
+            if (options is None and names in (BOOK, TOC) and session
+                    and session.independent and LINK_OPTIONS.search(href)
+                    and (re.search(r"(?i)\bPOST\b", href)
+                         or WEBVIEW_OPTION.search(href))):
+                urlpart, raw_options = split_options(href)
+                candidate = {str(k).lower(): v for k, v in raw_options.items()}
+                if (str(candidate.get("method", "")).upper() == "POST"
+                        or (str(candidate.get("webview", "")).strip().lower() in ("true", "1")
+                            and str(candidate.get("webjs") or "").strip())):
+                    options = candidate
                     href = urlpart
             href = strip_link_options(href)
             if href.startswith(r"\/"):
@@ -309,15 +330,15 @@ def links(page, rule, names, single=True, *, skip_book=None):
             continue
         if names == BOOK and "catalogPost" in rule:
             address = catalog_request(rule["catalogPost"], session.base, base, row)
-        if post is not None:
+        if options is not None:
             if names == BOOK:
-                request = declared_post(address, session.base, post, kind="detail")
+                request = declared_request(address, session.base, options, kind="detail")
                 if request is None:
                     raise Unsupported("无法核对公开书目表单，未发送 POST")
                 session.link_requests[(1, address)] = request
             else:
                 session.link_requests[(3, address)] = (
-                    chapter_post_request(address, session.base, post) or False
+                    chapter_post_request(address, session.base, options) or False
                 )
         result.append((name, address))
         # A second chapter URL is only needed by Legado's multi-page reader.
@@ -330,10 +351,10 @@ def links(page, rule, names, single=True, *, skip_book=None):
 
 def compile_rules(source, listing, ctx, opts):
     kind = book_kind(source)
-    stages = [(listing, BOOK)]
+    stages = [(listing, (*BOOK, "kind"))]
     if opts["info"]:
         info = section(source, "ruleBookInfo")
-        info_keys = ["init", "name", "downloadUrls" if kind == 3 else "tocUrl"]
+        info_keys = ["init", "name", "kind", "downloadUrls" if kind == 3 else "tocUrl"]
         # Some sources store book variables in fields that are not otherwise
         # needed to locate the catalog. Evaluate those fields for @put only.
         info_keys += [
@@ -379,6 +400,20 @@ def compile_rules(source, listing, ctx, opts):
                     and re.search(r"(?i)\bPOST\b", raw)
                     and re.search(r"\{\{|\{\$|@get|<js>|@js", raw)
                 )
+                if (k in ("bookUrl", "tocUrl", "chapterUrl")
+                        and opts["independent"] and LINK_OPTIONS.search(raw)
+                        and WEBVIEW_OPTION.search(raw)
+                        and not re.search(r"(?i)\bPOST\b", raw)):
+                    try:
+                        urlpart, link_options = split_options(raw)
+                    except Unsupported:
+                        urlpart, link_options = "", {}
+                    link_options = {str(key).lower(): value for key, value in link_options.items()}
+                    if (link_options
+                            and str(link_options.get("webview", "")).strip().lower() in ("true", "1")
+                            and str(link_options.get("webjs") or "").strip()):
+                        raw = urlpart
+                        parsed[k + "Options"] = link_options
                 if (k == "bookUrl" and opts["independent"] and raw.startswith(("https://", "http://"))
                         and "/api/chapter/getChapterList" in raw and LINK_OPTIONS.search(raw)
                         and re.search(r"(?i)\bPOST\b", raw)):
@@ -386,8 +421,8 @@ def compile_rules(source, listing, ctx, opts):
                     keep_post = False
                 if not keep_post:
                     raw = strip_link_options(raw)
-            if k in ("nextTocUrl", "nextContentUrl"):
-                # 分页是附加能力：规则不支持时按单页检验，不因此整源判不支持。
+            if k in ("nextTocUrl", "nextContentUrl", "kind"):
+                # 分页和书籍类型只作附加能力：规则不支持时按未提供处理。
                 try:
                     parsed[k] = parse(raw, True)
                 except Unsupported:
@@ -699,13 +734,18 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         return books[0], f"{prefix}《{books[0][0]}》"
     if stage == 1:
         root = info_root(doc, parsed)
+        scope = current.get()
         for key in ("author", "kind", "lastChapter", "intro", "wordCount", "coverUrl"):
             if key in parsed:
                 try:
-                    value(root, parsed[key])
+                    extracted = value(root, parsed[key])
+                    if extracted:
+                        scope.env["book"][key] = extracted
                 except (ValueError, RecursionError):
                     pass
         title = value(root, parsed["name"]) if "name" in parsed else ""
+        if title:
+            scope.env["book"]["name"] = title
         if kind == 3:
             if "downloadUrls" not in parsed or not value(
                 root, parsed["downloadUrls"], True
@@ -713,16 +753,20 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 raise Mismatch("下载链接为空")
             return None, "已取得下载链接，文件书源不检查目录和正文"
         href = value(root, parsed["tocUrl"]) if "tocUrl" in parsed else ""
-        post = None
-        if href and LINK_OPTIONS.search(href) and re.search(r"(?i)\bPOST\b", href):
-            urlpart, options = split_options(href)
-            if str(options.get("method", "")).upper() == "POST":
-                href, post = urlpart, options
+        options = parsed.get("tocUrlOptions")
+        if (options is None and href and LINK_OPTIONS.search(href) and (
+                re.search(r"(?i)\bPOST\b", href) or WEBVIEW_OPTION.search(href))):
+            urlpart, raw_options = split_options(href)
+            candidate = {str(k).lower(): v for k, v in raw_options.items()}
+            if (str(candidate.get("method", "")).upper() == "POST"
+                    or (str(candidate.get("webview", "")).strip().lower() in ("true", "1")
+                        and str(candidate.get("webjs") or "").strip())):
+                href, options = urlpart, candidate
         href = strip_link_options(href)
         address = clean(urljoin(base, href)) if href else base
         session = current.get()
-        if post is not None and session is not None and session.independent:
-            request = declared_post(address, session.base, post, kind="toc")
+        if options is not None and session is not None and session.independent:
+            request = declared_request(address, session.base, options, kind="toc")
             if request is None:
                 raise Unsupported("无法核对公开目录表单，未发送 POST")
             session.link_requests[(2, address)] = request
@@ -856,6 +900,8 @@ def execute(source, key, read, ctx, opts):
         scope.oversized_library = True
         lib = ""
     extra = headers(source.get("safeHeaders"), scope.base)
+    if not extra:
+        extra = public_headers(source.get("header"), scope.base)
     scope.source_headers = extra
     scope.env["safeHeaders"] = json.dumps(extra)
     # A JSON library manifest declares assets, it is not executable JS.
@@ -923,7 +969,7 @@ def execute(source, key, read, ctx, opts):
                     feature("公开章节表单")
         if target.method == "POST":
             ctx["hasPost"] = True
-        if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:
+        if extra and headers_allowed(urlsplit(target.url).hostname, urlsplit(scope.base).hostname):
             target = replace(
                 target, headers=tuple((extra | dict(target.headers)).items())
             )
@@ -1034,7 +1080,7 @@ def diagnose(exc, error):
         return ("auth" if code[1] in ("401", "407") else "site"), "http_" + code[1]
     if "拒绝访问" in error:
         return "site", "refused"
-    if re.search("验证码|安全验证|人机验证|要求登录|订阅或登录|登录或购买|请先登录", error):
+    if re.search("验证码|安全验证|安全校验|人机验证|滑块验证|要求登录|订阅或登录|登录或购买|请先登录", error):
         return "auth", "interaction"
     if "证书" in error or "握手" in error:
         return "network", "tls"

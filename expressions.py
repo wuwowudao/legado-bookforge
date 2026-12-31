@@ -247,7 +247,7 @@ def substitute(text, rule):
     matcher = compile_regex(pattern)
     if not repl and only_first:
         try:
-            m = matcher.search(text, timeout=0.045)
+            m = matcher.search(text, timeout=0.2)
             return m[0] if m else ""
         except TimeoutError:
             raise Unsupported("正则执行超时") from None
@@ -265,12 +265,12 @@ def substitute(text, rule):
 
     try:
         if only_first:
-            m = matcher.search(text, timeout=0.045)
+            m = matcher.search(text, timeout=0.2)
             return replace(m) if m else ""
         if not repl:
             # Avoid a Python callback and repeated GIL handoffs for each deletion.
-            return matcher.sub("", text, timeout=0.045, count=10000, concurrent=False)
-        return matcher.sub(replace, text, timeout=0.045, count=10000)
+            return matcher.sub("", text, timeout=0.2, count=10000, concurrent=False)
+        return matcher.sub(replace, text, timeout=0.2, count=10000)
     except (TimeoutError, IndexError, RecursionError):
         raise Unsupported("正则执行超时或分组无效") from None
 

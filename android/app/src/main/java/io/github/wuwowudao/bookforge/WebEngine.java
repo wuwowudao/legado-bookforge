@@ -1,6 +1,7 @@
 package io.github.wuwowudao.bookforge;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.RenderProcessGoneDetail;
@@ -33,7 +34,7 @@ public final class WebEngine {
     }
 
     public static String renderResponse(String url, int waitMs, String script, String html) throws Exception {
-        return render(url, waitMs, script, html, 25000);
+        return render(url, waitMs, script, html, 35000);
     }
 
     static String render(String url, int waitMs, String script, String html, int timeoutMs) throws Exception {
@@ -42,9 +43,11 @@ public final class WebEngine {
             throw new IllegalStateException("请在初始化后通过工作线程渲染");
         }
         Render job = new Render();
+        job.deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, timeoutMs));
         job.main.post(() -> job.start(url, waitMs, script, html));
         try {
             if (!job.done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                if (job.httpError != 0) throw new IllegalStateException("HTTP " + job.httpError);
                 throw new TimeoutException("WebView render timed out");
             }
             if (job.failure != null) throw job.failure;
@@ -66,6 +69,8 @@ public final class WebEngine {
         WebView view;
         String code;
         int delay;
+        volatile long deadline;
+        volatile int httpError;
         boolean evaluating;
         boolean rendererGone;
         final Runnable extract = this::evaluate;
@@ -98,6 +103,11 @@ public final class WebEngine {
             return true;
         }
 
+        @Override public void onPageStarted(WebView target, String url, Bitmap favicon) {
+            if (closed) return;
+            httpError = 0;
+        }
+
         @Override public void onPageFinished(WebView target, String address) {
             if (closed || evaluating) return;
             main.removeCallbacks(extract);
@@ -112,7 +122,9 @@ public final class WebEngine {
         }
 
         @Override public void onReceivedHttpError(WebView target, WebResourceRequest req, WebResourceResponse res) {
-            if (req.isForMainFrame()) finish(new IllegalStateException("HTTP " + res.getStatusCode()));
+            // Challenge pages (for example Cloudflare's 403 + JS check) still need
+            // the WebView to render and reload. Remember the code for failure.
+            if (req.isForMainFrame()) httpError = res.getStatusCode();
         }
 
         void evaluate() {
@@ -123,7 +135,28 @@ public final class WebEngine {
                     if (closed) return;
                     try {
                         Object parsed = raw == null ? null : new JSONTokener(raw).nextValue();
-                        value = parsed == null || parsed == JSONObject.NULL ? "" : String.valueOf(parsed);
+                        if (parsed == null || parsed == JSONObject.NULL) {
+                            // Legado runs a script again in the same WebView while it
+                            // returns null (waiting for content or a challenge reload).
+                            if (deadline - System.nanoTime() > 250_000_000L) {
+                                evaluating = false;
+                                main.removeCallbacks(extract);
+                                main.postDelayed(extract, 150);
+                                return;
+                            }
+                            if (httpError != 0) {
+                                finish(new IllegalStateException("HTTP " + httpError));
+                            } else {
+                                value = "";
+                                finish(null);
+                            }
+                            return;
+                        }
+                        if (httpError != 0) {
+                            finish(new IllegalStateException("HTTP " + httpError));
+                            return;
+                        }
+                        value = String.valueOf(parsed);
                         finish(null);
                     } catch (Exception e) {
                         finish(e);
