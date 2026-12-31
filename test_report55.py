@@ -55,27 +55,40 @@ class DirectRegression(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "系统代理"):
                 Reader()(HOME)
 
-    def test_virtual_dns_consent_and_https_tunnel(self):
+    def test_virtual_dns_proxy_by_hostname_and_https_tunnel(self):
         with patch("fetch._phone_proxy", return_value="http://127.0.0.1:8080"), \
                 patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
                 patch("fetch._system_ips", return_value=("198.18.1.22",)), \
                 patch("fetch._phone_addresses", return_value=("198.18.1.22",)), \
                 patch("fetch._phone_primary_dns", return_value=("93.184.216.34",)) as backup, \
                 patch("fetch.urllib3.ProxyManager") as manager:
+            manager.return_value.request.return_value = response("<div>春天</div>")
             reader = Reader()
-            with self.assertRaisesRegex(fetch.PublicAddressUnavailable, "fake-ip"):
-                reader(HOME)
-            manager.assert_not_called()
+            self.assertEqual(reader(HOME)[1].text, "春天")
+            self.assertEqual(manager.call_args.args[0], "http://127.0.0.1:8080")
+            self.assertNotIn("server_hostname", manager.call_args.kwargs)
+            self.assertEqual(manager.return_value.request.call_args.args[1], HOME)
             backup.assert_not_called()
             reader.public_dns = True
-            manager.return_value.request.return_value = response("<div>春天</div>")
-            self.assertEqual(reader(HOME)[1].text, "春天")
+            self.assertEqual(reader(HOME + "tunnel")[1].text, "春天")
             self.assertEqual(manager.call_args.kwargs["assert_hostname"], urlsplit(HOME).hostname)
             self.assertEqual(manager.call_args.kwargs["server_hostname"], urlsplit(HOME).hostname)
             call = manager.return_value.request.call_args
-            self.assertEqual(call.args[1], "https://93.184.216.34:443/")
+            self.assertEqual(call.args[1], "https://93.184.216.34:443/tunnel")
             self.assertEqual(call.kwargs["headers"]["Host"], urlsplit(HOME).netloc)
             self.assertEqual(reader.addresses.events[-1]["family"], "proxy")
+
+    def test_fake_ip_proxy_does_not_reuse_credentials_or_private_ranges(self):
+        for address in ("100.64.0.8", "10.0.0.8"):
+            with self.subTest(address=address), \
+                    patch("fetch._phone_proxy", return_value="http://127.0.0.1:8080"), \
+                    patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
+                    patch("fetch._system_ips", return_value=(address,)), \
+                    patch("fetch._phone_addresses", return_value=(address,)), \
+                    patch("fetch.urllib3.ProxyManager") as manager:
+                with self.assertRaisesRegex(fetch.PublicAddressUnavailable, "虚拟组网|内网|保留"):
+                    Reader()(HOME)
+                manager.assert_not_called()
 
     def test_mobile_public_ports_and_site_id(self):
         with self.assertRaises(Problem):

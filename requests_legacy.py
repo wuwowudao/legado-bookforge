@@ -240,6 +240,100 @@ def public_chapter_post(url, base, options):
             and all(re.fullmatch("[0-9]{1,20}", value) for value in ids.values()))
 
 
+def _public_discovery_form(url, base, data):
+    """Public discovery APIs seen in real sources. The body stays fixed."""
+    if not isinstance(data, str) or not data:
+        return False
+    target = urlsplit(url)
+    origin = urlsplit(base)
+    if (target.scheme not in ("http", "https") or target.query or target.fragment
+            or target[:2] != origin[:2]):
+        return False
+    if (target.hostname == "vreader.vivo.com.cn"
+            and target.path == "/book/store/labels/landing/page.do"):
+        return (data.lstrip().startswith("{")
+                and re.search(r'"page"\s*:\s*\{\{\s*page(?:\s*-\s*1)?\s*\}\}', data)
+                is not None)
+    if (target.hostname and target.hostname.endswith(".chaoxing.com")
+            and target.path == "/circlemarket/getBook"):
+        return bool(re.fullmatch(
+            r"start=\{\{\s*page(?:\s*-\s*1)?\s*\}\}&size=25&channelId=\d{1,12}", data))
+    return False
+
+
+_SENSITIVE_PATH = re.compile(
+    r"(?i)(?:^|/)(?:delete|login|logout|register|upload|admin|submit|update|pay|order)"
+    r"(?:[./]|$)"
+)
+_SENSITIVE_FIELD = re.compile(r"(?i)(?:password|passwd|token|cookie|authorization|api[._-]?key)")
+
+
+def declared_post(url, base, options, *, kind):
+    """Build one same-origin, data-only POST declared by the source rule itself."""
+    if not isinstance(options, dict) or str(options.get("method", "")).upper() != "POST":
+        return None
+    if set(options) - {"method", "body", "charset"}:
+        return None
+    raw_body = options.get("body")
+    if raw_body is None or raw_body == "" or isinstance(raw_body, bool):
+        return None
+    if len(url) > 4096:
+        return None
+    target = urlsplit(url)
+    origin = urlsplit(base)
+    if (target.scheme not in ("http", "https") or target.query or target.fragment
+            or target[:2] != origin[:2] or target.username is not None
+            or target.password is not None):
+        return None
+    if _SENSITIVE_PATH.search(target.path):
+        return None
+    if kind in ("detail", "toc") and target.scheme != "https":
+        return None
+    charset = str(options.get("charset") or "utf-8").lower().replace("gb2312", "gb18030")
+    if charset not in ("utf-8", "utf8", "gbk", "gb18030", "big5"):
+        return None
+    try:
+        if isinstance(raw_body, (dict, list)) or (
+                isinstance(raw_body, str) and raw_body.lstrip().startswith(("{", "["))):
+            obj = raw_body if not isinstance(raw_body, str) else loose_object(raw_body)
+
+            def check(value):
+                if isinstance(value, dict):
+                    for key, item in value.items():
+                        if _SENSITIVE_FIELD.search(str(key)):
+                            raise Unsupported("不发送带凭据的 POST")
+                        check(item)
+                elif isinstance(value, list):
+                    for item in value:
+                        check(item)
+
+            check(obj)
+            body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+        elif isinstance(raw_body, str):
+            body = encode_form(raw_body, charset, False)
+            ctype = "application/x-www-form-urlencoded"
+        else:
+            return None
+    except (Unsupported, ValueError, UnicodeError, RecursionError):
+        return None
+    if not body or len(body) > 16384:
+        return None
+    try:
+        address = clean(url)
+    except Problem:
+        return None
+    return Request(address, body, (("Content-Type", ctype),))
+
+
+def chapter_post_request(url, base, options):
+    """A known public chapter query or a same-origin data-only chapter POST."""
+    if public_chapter_post(url, base, options):
+        return Request(clean(url), b"x=1",
+                       (("Content-Type", "application/x-www-form-urlencoded"),))
+    return declared_post(url, base, options, kind="chapter")
+
+
 def make_request(raw, mode, *, declared=False):
     ctx = current.get()
     base = ctx.base
@@ -415,6 +509,9 @@ def make_request(raw, mode, *, declared=False):
             elif (plain_form and mode == "发现"
                   and _public_rank_form(url, base, data, ctx.env.get("page"))):
                 feature("公开排行首页")
+            elif (plain_form and mode == "发现"
+                  and _public_discovery_form(url, base, data)):
+                feature("公开发现表单")
             elif mode != "搜索":
                 raise Unsupported("无法核对公开发现表单，未发送 POST")
             elif data == "x=1":
@@ -435,6 +532,14 @@ def make_request(raw, mode, *, declared=False):
                 or str(data).lstrip().startswith(("{", "["))
                 and not str(data).lstrip().startswith("{{")
             ):
+                if isinstance(data, str):
+                    # Some public APIs place a numeric page template outside
+                    # JSON strings, e.g. {"page":{{page-1}}}.
+                    data = re.sub(
+                        r"(?<=:)\s*\{\{\s*(page(?:\s*-\s*1)?)\s*\}\}",
+                        lambda m: expand("{{" + m.group(1) + "}}", static=ctx.static),
+                        data,
+                    )
                 obj = data if not isinstance(data, str) else loose_object(data)
 
                 def render(x):

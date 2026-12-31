@@ -369,7 +369,8 @@ def network_test(public_dns=False):
     return {"events": book.events, "testHost": host, "route": route}
 
 
-def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=None, book=None):
+def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=None,
+                      book=None, proxy_route=False):
     start = time.monotonic()
     ips = _system_ips(host)
     addresses = [ipaddress.ip_address(ip) for ip in ips if "%" not in ip]
@@ -380,6 +381,13 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=N
     _event(book, "dns", status, start, provider="system", count=len(public))
     if allowed:
         return public
+    # A system HTTP proxy resolves the host itself; its local fake-ip answers
+    # (198.18.0.0/15) are only placeholders. The request still goes to the
+    # proxy by hostname and keeps normal TLS checks, so no extra resolver or
+    # pinned public address is needed. Private and carrier addresses stay blocked.
+    if (proxy_route and not pinned and addresses
+            and all(ip in PROXY_POOLS[0][0] for ip in addresses)):
+        return tuple(str(ip) for ip in addresses)
     if pinned and _dns_name(host):
         fresh = next(_recover(host, phone_deadline, dns_deadline, book), ())
         if fresh:
@@ -513,7 +521,7 @@ def download(request, end, addresses, *, public_dns=False):
             addresses[route_key] = _public_addresses(
                 p.hostname, pinned=not proxy or tunnel, dns_deadline=end if public_dns else None,
                 phone_deadline=end if android else None,
-                book=book,
+                book=book, proxy_route=bool(proxy),
             )
         except Problem as exc:
             # Cloud proxy has its own DNS and private-network isolation.

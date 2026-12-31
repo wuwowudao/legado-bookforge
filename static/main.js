@@ -184,7 +184,7 @@ $("networkTest").onclick = async () => {
   try {
     const data = await post("network", {publicDns: $("publicDns").checked}, new AbortController().signal);
     dialog("当前网络检测", "<p>仅检查 example.org 的域名解析。能解析不代表所有书源都可连接。</p>" +
-      (data.route === "proxy" ? "<p>已检测到 HTTP 代理。HTTPS 可在开启备用 DNS 后通过代理连接已核对的公网地址。</p>" :
+      (data.route === "proxy" ? "<p>已检测到 HTTP 代理。系统 DNS 返回代理虚拟地址时，请求会按原域名交给代理；开启备用 DNS 后还可经代理连接已核对的公网地址。</p>" :
        data.route === "unavailable" ? "<p>系统代理不可用，请检查代理类型和端口。</p>" : "") +
       data.events.map(e => "<p>" + safe(eventLine(e)) + "</p>").join(""));
   } catch {

@@ -36,10 +36,11 @@ from fetch import (
 from media import detect_media
 from requests_legacy import (
     catalog_request,
+    chapter_post_request,
+    declared_post,
     decode_rules,
     headers,
     make_request,
-    public_chapter_post,
     script_value,
     split_options,
 )
@@ -275,13 +276,14 @@ def links(page, rule, names, single=True, *, skip_book=None):
         href = value(row, rule[names[2]]) if names[2] in rule else ""
         post = None
         if href:
-            # Keep the URL as the chapter identity, even when the TOC
-            # script declares a POST. Check the selected chapter before I/O.
-            if (names == TOC and session and session.independent and LINK_OPTIONS.search(href)
-                    and re.search(r"(?i)\bPOST\b", href)):
-                _, options = split_options(href)
+            # Keep the URL as the identity, even when the rule or TOC row
+            # declares a POST. Check the selected link before I/O.
+            if (names in (BOOK, TOC) and session and session.independent
+                    and LINK_OPTIONS.search(href) and re.search(r"(?i)\bPOST\b", href)):
+                urlpart, options = split_options(href)
                 if str(options.get("method", "")).upper() == "POST":
                     post = options
+                    href = urlpart
             href = strip_link_options(href)
             if href.startswith(r"\/"):
                 # A location.href string extracted from an onclick attribute.
@@ -308,11 +310,15 @@ def links(page, rule, names, single=True, *, skip_book=None):
         if names == BOOK and "catalogPost" in rule:
             address = catalog_request(rule["catalogPost"], session.base, base, row)
         if post is not None:
-            listing = rule["chapterList"]
-            session.chapter_posts[address] = (
-                listing[0] == "js" and "POST" in listing[2] and "x=1" in listing[2]
-                and public_chapter_post(address, session.base, post)
-            )
+            if names == BOOK:
+                request = declared_post(address, session.base, post, kind="detail")
+                if request is None:
+                    raise Unsupported("无法核对公开书目表单，未发送 POST")
+                session.link_requests[(1, address)] = request
+            else:
+                session.link_requests[(3, address)] = (
+                    chapter_post_request(address, session.base, post) or False
+                )
         result.append((name, address))
         # A second chapter URL is only needed by Legado's multi-page reader.
         if single:
@@ -326,10 +332,18 @@ def compile_rules(source, listing, ctx, opts):
     kind = book_kind(source)
     stages = [(listing, BOOK)]
     if opts["info"]:
+        info = section(source, "ruleBookInfo")
+        info_keys = ["init", "name", "downloadUrls" if kind == 3 else "tocUrl"]
+        # Some sources store book variables in fields that are not otherwise
+        # needed to locate the catalog. Evaluate those fields for @put only.
+        info_keys += [
+            key for key in ("author", "kind", "lastChapter", "intro", "wordCount", "coverUrl")
+            if "@put" in string(info, key)
+        ]
         stages.append(
             (
                 "ruleBookInfo",
-                ("init", "name", "downloadUrls" if kind == 3 else "tocUrl"),
+                tuple(info_keys),
             )
         )
     if opts["category"] and kind != 3:
@@ -359,11 +373,19 @@ def compile_rules(source, listing, ctx, opts):
                 if not (raw.startswith(".") and re.search(r"\[\*\]|^\$", str(rule.get("bookList", "")))):
                     raw += "@text"
             if k in LINK_FIELDS:
+                keep_post = (
+                    k in ("bookUrl", "tocUrl", "chapterUrl")
+                    and opts["independent"] and LINK_OPTIONS.search(raw)
+                    and re.search(r"(?i)\bPOST\b", raw)
+                    and re.search(r"\{\{|\{\$|@get|<js>|@js", raw)
+                )
                 if (k == "bookUrl" and opts["independent"] and raw.startswith(("https://", "http://"))
                         and "/api/chapter/getChapterList" in raw and LINK_OPTIONS.search(raw)
                         and re.search(r"(?i)\bPOST\b", raw)):
                     parsed["catalogPost"] = raw
-                raw = strip_link_options(raw)
+                    keep_post = False
+                if not keep_post:
+                    raw = strip_link_options(raw)
             if k in ("nextTocUrl", "nextContentUrl"):
                 # 分页是附加能力：规则不支持时按单页检验，不因此整源判不支持。
                 try:
@@ -677,6 +699,12 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         return books[0], f"{prefix}《{books[0][0]}》"
     if stage == 1:
         root = info_root(doc, parsed)
+        for key in ("author", "kind", "lastChapter", "intro", "wordCount", "coverUrl"):
+            if key in parsed:
+                try:
+                    value(root, parsed[key])
+                except (ValueError, RecursionError):
+                    pass
         title = value(root, parsed["name"]) if "name" in parsed else ""
         if kind == 3:
             if "downloadUrls" not in parsed or not value(
@@ -685,8 +713,20 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 raise Mismatch("下载链接为空")
             return None, "已取得下载链接，文件书源不检查目录和正文"
         href = value(root, parsed["tocUrl"]) if "tocUrl" in parsed else ""
+        post = None
+        if href and LINK_OPTIONS.search(href) and re.search(r"(?i)\bPOST\b", href):
+            urlpart, options = split_options(href)
+            if str(options.get("method", "")).upper() == "POST":
+                href, post = urlpart, options
         href = strip_link_options(href)
-        return clean(urljoin(base, href)) if href else base, (
+        address = clean(urljoin(base, href)) if href else base
+        session = current.get()
+        if post is not None and session is not None and session.independent:
+            request = declared_post(address, session.base, post, kind="toc")
+            if request is None:
+                raise Unsupported("无法核对公开目录表单，未发送 POST")
+            session.link_requests[(2, address)] = request
+        return address, (
             title or ctx["book"] + "（沿用列表书名）"
         ) + (" · 独立目录" if href else " · 同页目录")
     if stage == 2:
@@ -870,11 +910,17 @@ def execute(source, key, read, ctx, opts):
                 parsed["preUpdateJs"] + "\n;book.variable"
             )
         target = url if isinstance(url, Request) else Request(url)
-        if stage == 3 and "content" in parsed and target.url in scope.chapter_posts:
-            if not scope.chapter_posts[target.url]:
-                raise Unsupported("无法核对公开章节表单，未发送 POST")
-            target = Request(target.url, b"x=1", (("Content-Type", "application/x-www-form-urlencoded"),))
-            feature("公开章节表单")
+        if not isinstance(url, Request) and stage:
+            pending = scope.link_requests.get((stage, target.url))
+            if pending is False:
+                raise Unsupported(
+                    ("", "无法核对公开书目表单", "无法核对公开目录表单", "无法核对公开章节表单")[stage]
+                    + "，未发送 POST"
+                )
+            if pending is not None:
+                target = pending
+                if stage == 3:
+                    feature("公开章节表单")
         if target.method == "POST":
             ctx["hasPost"] = True
         if extra and urlsplit(target.url).hostname == urlsplit(scope.base).hostname:

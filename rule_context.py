@@ -51,7 +51,7 @@ class Session:
     mode: str = ""
     entry_redirect: str = ""
     sampling_toc: bool = False
-    chapter_posts: dict = field(default_factory=dict)
+    link_requests: dict = field(default_factory=dict)
     child_selectors: dict = field(default_factory=dict)
     parent_selectors: tuple = ()
     discovery_info: dict = field(default_factory=dict)
