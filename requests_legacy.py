@@ -148,6 +148,30 @@ def encode_form(raw, charset, static):
     return "&".join(out).encode("ascii")
 
 
+def _legacy_search_fields(path, data):
+    # Rebuild from known query fields only. An extra field, a populated
+    # submit button or a nonempty token must still fail normal validation.
+    if path == "/modules/article/search.php":
+        if data == "searchkey={{key}}&action=login&submit=":
+            return "searchkey={{key}}"
+        if data == "searchkey={{key}}&searchtype=articlename&action=login":
+            return "searchkey={{key}}&searchtype=articlename"
+    if path == "/searchok.html" and data == "token=&searchkey={{key}}&action=login&submit=":
+        return "searchkey={{key}}"
+    return None
+
+
+def _public_rank_form(url, base, data, page):
+    target = urlsplit(url)
+    return (target.scheme == "https" and target[:2] == urlsplit(base)[:2]
+            and target.path == "/api/rank/details" and not target.query
+            and page == 1 and isinstance(data, str)
+            and re.fullmatch(
+                r"cateFineId=0&cateType=0&pageNum=(?:1|\{\{page\}\})"
+                r"&pageSize=(?:[1-9][0-9]?|100)&period=0&rankNo=&rankType=[13]", data
+            ) is not None)
+
+
 def _public_query_form(url, base, mode, key):
     """The first page of a read-only API with a fixed placeholder body."""
     target = urlsplit(url)
@@ -167,6 +191,30 @@ def _public_query_form(url, base, mode, key):
     # Together with max_num_fields, equality rules out duplicates and extra actions.
     size = fields.pop("pageSize", "")
     return fields == expected and bool(re.fullmatch(r"[1-9][0-9]?|100", size))
+
+
+def catalog_request(raw, base, listing, row):
+    """Only the source can declare the endpoint. The row supplies one integer."""
+    url, options = split_options(raw)
+    origin = urlsplit(base)
+    target = urlsplit(url)
+    # The public web list and catalog API may use paired hosts. Never
+    # forward a form to a URL taken from a row or from a redirected list.
+    site = re.fullmatch(r"www\.([a-z0-9-]+\.com)", origin.netloc)
+    if (origin.scheme != "https" or urlsplit(listing)[:2] != origin[:2]
+            or target.scheme != "https"
+            or (target.netloc != origin.netloc
+                and not (site and target.netloc == "bookapi." + site[1]))
+            or url != "https://" + target.netloc + "/api/chapter/getChapterList"
+            or options.keys() != {"method", "body"} or options["method"] != "POST"
+            or options["body"] not in ("bookId={{$.bookId}}", "bookId={$.bookId}")):
+        raise Unsupported("无法核对公开目录表单，未发送 POST")
+    ident = row.get("bookId") if isinstance(row, dict) else None
+    if type(ident) not in (str, int) or not re.fullmatch(r"[0-9]{1,20}", str(ident)):
+        raise Unsupported("无法核对目录的书籍编号，未发送 POST")
+    feature("公开目录表单")
+    return Request(clean(url), f"bookId={ident}".encode("ascii"),
+                   (("Content-Type", "application/x-www-form-urlencoded"),))
 
 
 def public_chapter_post(url, base, options):
@@ -266,6 +314,8 @@ def make_request(raw, mode, *, declared=False):
     if not re.fullmatch(r"[0-9]{1,5}", delay) or int(delay) > 10000:
         raise Unsupported("WebView 等待时间应在 0 到 10000 毫秒之间")
     charset = str(opts.get("charset") or "utf-8").lower().replace("gb2312", "gb18030")
+    if charset == 'utf-8"':
+        charset = "utf-8"
     if charset not in ("utf-8", "utf8", "gbk", "gb18030", "big5"):
         raise Unsupported("不支持此字符编码")
     method = str(opts.get("method", "GET")).upper()
@@ -287,6 +337,9 @@ def make_request(raw, mode, *, declared=False):
         body = None
         if method == "POST":
             data = opts.get("body", "")
+            target = urlsplit(url)
+            plain_form = (direct_entry and not use_webview
+                          and opts.keys() <= {"method", "body", "charset"})
             # Old public search forms sometimes include an unrelated login
             # button. Send only the search field, never a login action.
             if (
@@ -296,7 +349,13 @@ def make_request(raw, mode, *, declared=False):
             ):
                 data = "searchkey={{key}}"
                 feature("仅提交搜索词")
-            same_host = urlsplit(url).hostname == urlsplit(base).hostname
+            elif (plain_form and mode == "搜索" and not target.query
+                  and target[:2] == urlsplit(base)[:2]):
+                fields = _legacy_search_fields(target.path, data)
+                if fields is not None:
+                    data = fields
+                    feature("仅提交公开搜索字段")
+            same_host = target.hostname == urlsplit(base).hostname
             # A same-source GET may discover the public search front door.
             # Trust only its observed HTTPS destination for a query-only form.
             if (not same_host and ctx.entry_redirect and mode == "搜索" and not h
@@ -339,6 +398,9 @@ def make_request(raw, mode, *, declared=False):
             if (direct_entry and not use_webview and data == "x=1"
                     and h.keys() <= {"Content-Type"} and _public_query_form(url, base, mode, key)):
                 feature("从网址核对搜索词" if mode == "搜索" else "公开排行首页")
+            elif (plain_form and mode == "发现"
+                  and _public_rank_form(url, base, data, ctx.env.get("page"))):
+                feature("公开排行首页")
             elif mode != "搜索":
                 raise Unsupported("无法核对公开发现表单，未发送 POST")
             elif data == "x=1":

@@ -83,11 +83,11 @@ with patch("engine.Reader", return_value=read_page), patch("verification.Reader"
 
         # More literal labels than the host call limit. Exercise the real
         # isolated worker and packaged OpenCC before selecting the list URL.
-        labels = json.dumps([[f"類別{i}", i] for i in range(40)], ensure_ascii=False)
+        labels = json.dumps([[f"類別{i}", i] for i in range(397)], ensure_ascii=False)
         categories = {**no_search, "exploreUrl": "@js:const rows=" + labels + """;
             const names=rows.map(([name, id]) => java.t2s(name));
-            if (names[39] !== "类别39") throw Error();
-            JSON.stringify([{title:names[0], url:"/list"}])"""}
+            if (names[396] !== "类别396") throw Error();
+            JSON.stringify([{action:"source.refreshExplore()"}, {title:names[0], url:"/list"}])"""}
         result = json.loads(native_direct(json.dumps(categories), ""))
         assert result["status"] == "passed" and len(result["steps"]) == 4, result
 
@@ -300,6 +300,40 @@ with patch("fetch.download", side_effect=query_fixture) as send:
     assert sum(c.args[0].url == chapter_api for c in send.call_args_list) == 1
     native = json.loads(native_direct(json.dumps(query_entries), "春天"))
     assert native["status"] == "passed" and len(native["steps"]) == 8, native
+
+# Inspect the exact bytes leaving the parser on both Android check paths.
+form_entries = {
+    **two,
+    "searchUrl": '/modules/article/search.php,{"method":"POST","charset":"GBK",'
+                 '"body":"searchkey={{key}}&action=login&submit="}',
+    "exploreUrl": '分类::/api/rank/details,{"method":"POST",'
+                  '"body":"cateFineId=0&cateType=0&pageNum={{page}}&pageSize=15&period=0&rankNo=&rankType=3"}',
+    "ruleExplore": {
+        "bookList": "$.books[*]", "name": "$.title",
+        "bookUrl": home + 'api/chapter/getChapterList,{"method":"POST","body":"bookId={$.bookId}"}',
+    },
+}
+
+
+def form_fixture(request, *args):
+    if request.method == "GET":
+        return request.url, pages[request.url]
+    if request.url == home + "modules/article/search.php":
+        assert request.body == b"searchkey=%B4%BA%CC%EC"
+        return request.url, pages[home]
+    if request.url == home + "api/chapter/getChapterList":
+        assert request.body == b"bookId=17"
+        return request.url, pages[home + "novel/1"].replace('href="a"', 'href="/novel/a"')
+    assert request.url == home + "api/rank/details"
+    assert request.body == b"cateFineId=0&cateType=0&pageNum=1&pageSize=15&period=0&rankNo=&rankType=3"
+    return request.url, '{"books":[{"title":"春天","bookId":17}]}'
+
+with patch("fetch.download", side_effect=form_fixture) as send:
+    result = run("check", source=form_entries, key="春天", options={"independent": True})
+    assert result["status"] == "passed" and result["completedSteps"] == 8, result
+    native = json.loads(native_direct(json.dumps(form_entries), "春天"))
+    assert native["status"] == "passed" and len(native["steps"]) == 8, native
+    assert sum(c.args[0].method == "POST" for c in send.call_args_list) == 6
 
 # Validate the actual DNS message parser without sending a domain off-device.
 import dns.message

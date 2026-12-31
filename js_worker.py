@@ -39,6 +39,7 @@ RUNTIME = r"""
           // an empty, transient map without receiving credentials or cookies.
           getLoginInfoMap: () => new HashMap(),
           getLoginHeader: () => null, getLoginHeaderMap: () => null,
+          refreshExplore: () => call("refreshExplore", ""),
           header: env.safeHeaders, putVariable: v => put("_source", v),
           bookSourceName: env.bookSourceName ?? "", bookSourceType: env.bookSourceType, key: base, bookSourceUrl: base, getKey: () => base,
           getVariable: () => get('_source'), setVariable: v => put('_source', v)};
@@ -487,7 +488,7 @@ RUNTIME = r"""
         },
         startBrowser: () => call("interactive", ""),
         open: () => call("interactive",""),
-        refreshExplore: () => call("interactive",""),
+        refreshExplore: () => call("refreshExplore", ""),
         showBrowser: () => call("interactive",""),
         openUrl: () => call("interactive",""),
         searchBook: () => call("interactive",""),

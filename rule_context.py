@@ -307,6 +307,7 @@ def check_script(script, *, library=False):
             "getLoginHeader",
             "getLoginHeaderMap",
             "getLoginInfoMap",
+            "refreshExplore",
             "getVariable",
             "setVariable",
             "bookSourceUrl",
@@ -663,21 +664,29 @@ _CATEGORY_LABEL = re.compile(
 )
 
 
-def _cache_label_conversions(host, script, kind, requested):
-    if not isinstance(requested, str) or len(requested) > 48:
-        return
+def _category_batches(script):
+    # Bound both the number of cache entries and the total text converted.
+    # Keep the previous 128 * 48 character budget even for large short lists.
     labels = {}
+    remaining = 128 * 48
     for match in _CATEGORY_LABEL.finditer(script):
         text = match[2]
-        if re.search(r"[\u3400-\u9fff]", text):
-            labels[text] = None
-            if len(labels) == 128:
+        if text not in labels and re.search(r"[\u3400-\u9fff]", text):
+            if len(text) > remaining or len(labels) == 512:
                 break
-    if requested not in labels:
+            remaining -= len(text)
+            labels[text] = len(labels) // 128
+    return labels
+
+
+def _cache_label_conversions(host, labels, kind, requested):
+    if not isinstance(requested, str) or requested not in labels:
         return
     # Use exactly the worker's kind + input cache key. Convert phrases
     # separately so OpenCC cannot join adjacent labels into a single word.
-    for text in labels:
+    for text, batch in labels.items():
+        if batch != labels[requested]:
+            continue
         key = kind + "\0" + text
         if key not in host:
             host[key] = _convert(kind, text)
@@ -898,6 +907,8 @@ def _host_value(ctx, request, root):
         if name not in ("sha1", "sha224", "sha256", "sha384", "sha512", "md5"):
             raise Unsupported("不支持此摘要格式")
         return hashlib.new(name, str(text).encode("utf-8")).hexdigest()
+    if kind == "refreshExplore":
+        raise InteractionRequired("此入口需要手动刷新发现页")
     if kind == "interactive":
         raise Unsupported("当前页面需要在阅读客户端手动验证")
     if kind == "webView":
@@ -1073,7 +1084,7 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
             if m[3] == "selectFirst" and re.fullmatch(r"[A-Za-z0-9_.#-]{1,65}", m[5])
         )[:2]
     net_calls = 0
-    prefetched = set()
+    category_batches = None
     # Only an explicit search URL script can select a previously read page.
     # A new URL, attachment, POST or header change must never be replayed.
     probes = set()
@@ -1127,9 +1138,10 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
             try:
                 host[key] = _host_value(ctx, request, root)
                 kind = request.get("kind")
-                if ctx.mode == "发现" and kind in ("t2s", "s2t") and kind not in prefetched:
-                    prefetched.add(kind)
-                    _cache_label_conversions(host, body, kind, request["payload"])
+                if ctx.mode == "发现" and kind in ("t2s", "s2t"):
+                    if category_batches is None:
+                        category_batches = _category_batches(body)
+                    _cache_label_conversions(host, category_batches, kind, request["payload"])
                 if search_entry and request.get("kind") == "ajax":
                     target, extra = json.loads(request["payload"])
                     if not extra and isinstance(target, str):

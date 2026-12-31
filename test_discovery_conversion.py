@@ -53,3 +53,24 @@ class DiscoveryConversionTest(unittest.TestCase):
             self.assertEqual(calculate(script), "标签0")
         self.assertLessEqual(convert.call_count, 128)
         self.assertEqual(len({call.args for call in convert.call_args_list}), convert.call_count)
+
+    def test_long_category_list_fetches_only_requested_batches(self):
+        labels = [f"類別{i}" for i in range(397)]
+        script = "const labels=" + json.dumps(labels, ensure_ascii=False) + ";"
+        with patch("rule_context.MAX_HOST_CALLS", 4):
+            self.assertEqual(calculate(script + "labels.map(x=>java.t2s(x))"),
+                             [f"类别{i}" for i in range(397)])
+
+    def test_long_dynamic_and_excess_labels_stay_bounded(self):
+        labels = [f"標籤{i}" for i in range(600)]
+        script = "const labels=" + json.dumps(labels, ensure_ascii=False) + ";"
+        with patch("rule_context.MAX_HOST_CALLS", 5), self.assertRaisesRegex(Unsupported, "次数超过上限"):
+            calculate(script + "labels.map(x=>java.t2s(x))")
+
+    def test_refresh_in_an_unused_button_does_not_block_the_public_list(self):
+        from rule_context import InteractionRequired
+        script = """const button = {action: 'source.refreshExplore()'};
+          JSON.stringify([button, {title:'分类', url:'/books'}])"""
+        self.assertEqual(explore_url("@js:" + script), "/books")
+        with self.assertRaises(InteractionRequired):
+            calculate("source.refreshExplore()")

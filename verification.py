@@ -35,6 +35,7 @@ from fetch import (
 )
 from media import detect_media
 from requests_legacy import (
+    catalog_request,
     decode_rules,
     headers,
     make_request,
@@ -292,6 +293,8 @@ def links(page, rule, names, single=True, *, skip_book=None):
         address = clean(urljoin(base, href)) if href else base
         if skip_book and address == skip_book:
             continue
+        if names == BOOK and "catalogPost" in rule:
+            address = catalog_request(rule["catalogPost"], session.base, base, row)
         if post is not None:
             listing = rule["chapterList"]
             session.chapter_posts[address] = (
@@ -344,6 +347,10 @@ def compile_rules(source, listing, ctx, opts):
                 if not (raw.startswith(".") and re.search(r"\[\*\]|^\$", str(rule.get("bookList", "")))):
                     raw += "@text"
             if k in LINK_FIELDS:
+                if (k == "bookUrl" and opts["independent"] and raw.startswith(("https://", "http://"))
+                        and "/api/chapter/getChapterList" in raw and LINK_OPTIONS.search(raw)
+                        and re.search(r"(?i)\bPOST\b", raw)):
+                    parsed["catalogPost"] = raw
                 raw = strip_link_options(raw)
             if k in ("nextTocUrl", "nextContentUrl"):
                 # 分页是附加能力：规则不支持时按单页检验，不因此整源判不支持。
@@ -923,7 +930,7 @@ def execute(source, key, read, ctx, opts):
             return execute(source, key, read, ctx, opts)
         if stage == 0:
             ctx["book"], url = result
-            scope.env["book"].update(name=ctx["book"], bookUrl=url)
+            scope.env["book"].update(name=ctx["book"], bookUrl=url.url if isinstance(url, Request) else url)
         elif stage == 1:
             url = result
         elif stage == 2:
