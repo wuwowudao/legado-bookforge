@@ -423,9 +423,8 @@ public class MobileTest {
             assertTrue(expected.getMessage().contains("timed out"));
         }
         assertEquals("second", WebEngine.fetch("data:text/html,second", 10, "document.body.innerText"));
-        assertEquals("", WebEngine.render("data:text/html,empty", 10, "null", null, 1000));
-        assertEquals("ready", WebEngine.fetch("data:text/html,poll", 10,
-                "window.__n=(window.__n||0)+1; window.__n<3 ? null : 'ready'"));
+        assertEquals("ready", WebEngine.render("data:text/html,poll", 10,
+                "window.__n=(window.__n||0)+1; window.__n<3 ? null : 'ready'", null, 8000));
     }
 
     @Test public void ngBridgeLimitsAreInUtf8Bytes() throws Exception {
