@@ -135,7 +135,19 @@ def explore_url(raw):
         try:
             entries = decode_rules(raw, 14)
         except (ValueError, RecursionError, pyjson5.Json5Exception):
-            raise Unsupported("无法解析发现列表") from None
+            # Some lists contain a display title missing its opening quote.
+            # Repair only a plain label on its own line, never a URL or script.
+            fixed, changed = re.subn(
+                r'(?m)^([ \t]*"title"[ \t]*:[ \t]*)([\u3400-\u9fff]{1,48})("[ \t]*,[ \t]*\r?$)',
+                r'\1"\2\3', raw, count=1,
+            )
+            if not changed:
+                raise Unsupported("无法解析发现列表") from None
+            try:
+                entries = decode_rules(fixed, 14)
+            except (ValueError, RecursionError, pyjson5.Json5Exception):
+                raise Unsupported("无法解析发现列表") from None
+            feature("补全分类标题引号")
         if not isinstance(entries, list):
             raise Unsupported("发现入口格式不支持")
         for item in entries:

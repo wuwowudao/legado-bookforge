@@ -264,7 +264,21 @@ def make_request(raw, mode, *, declared=False):
     raw = re.sub(r"\{\{(key|page)\}$", r"{{\1}}", raw)
     raw = re.sub(r"(?<![\{$])\{(key|page)\}(?!\})", r"{{\1}}", raw)
     raw = re.sub(r""",<\s*([\s\S]*?["']method["'][\s\S]*?)>$""", r",{\1}", raw)
+    # An imported search form's HTML id can end up in a malformed options
+    # block. Only discard this exact, inert hint on a query-only search.
+    if mode == "搜索" and re.fullmatch(
+        r'/plus/search\.php\?q=\{\{key\}\},\s*\{\s*"body"\s*:\s*"id"\s*=\s*"search-form"\s*\}',
+        raw,
+    ):
+        raw = raw.partition(",")[0]
+        feature("忽略搜索框标识")
     address, options = split_options(raw)
+    # A displaced closing brace in a numeric page offset. Normalize just
+    # complete query values and use expand's bounded arithmetic, never eval.
+    address = re.sub(
+        r"([?&][\w.-]{1,64}=)\{\{page-1\}\*([1-9][0-9]{0,4})\}(?=&|$)",
+        r"\1{{(page-1)*\2}}", address,
+    )
     opts = {str(k).lower(): v for k, v in options.items()}
     allowed = {
         "method",

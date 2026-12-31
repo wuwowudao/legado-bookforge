@@ -234,6 +234,38 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
 two = {**no_search, "searchUrl": "/find", "exploreUrl": "推荐::/list"}
 two["ruleExplore"] = two["ruleSearch"] = {"bookList": ".book-list a", "name":"text", "bookUrl":"href"}
 pages[home + "list"] = pages[home + "find"] = pages[home]
+# Run malformed imported entries through packaged JSON5 and Android XPath.
+imported = {
+    **two,
+    "searchUrl": '/plus/search.php?q={{key}},\n{"body":"id"="search-form"}',
+    "exploreUrl": '''[{"title":"分类","url":"/list"},{
+        "title": 其他",
+        "url": "/more"
+    }]''',
+    "ruleExplore": {"bookList": "//ol/li!0", "name": "//a/text()", "bookUrl": "//a/@href"},
+}
+
+
+def imported_fixture(request, *args):
+    assert request.method == "GET" and request.body is None
+    if request.url == home + "list":
+        return request.url, '<ol><li><a href="/heading">栏目</a></li><li><a href="/novel/1">春天</a></li></ol>'
+    if request.url == home + "plus/search.php?q=%E6%98%A5%E5%A4%A9":
+        return request.url, pages[home]
+    return request.url, pages[request.url]
+
+
+with patch("fetch.download", side_effect=imported_fixture):
+    result = run("check", source=imported, key="春天", options={"independent": True})
+    assert result["status"] == "passed" and result["completedSteps"] == 8, result
+    native = json.loads(native_direct(json.dumps(imported), "春天"))
+    assert native["status"] == "passed" and len(native["steps"]) == 8, native
+    offset = {**two, "searchUrl": "", "exploreUrl": '分类::/list?pn={{page-1}*20},{"webView":true}'}
+    with patch("fetch.web_view", return_value=pages[home]) as render:
+        result = run("check", source=offset, options={"independent": True})
+        assert result["status"] == "passed" and result["completedSteps"] == 4, result
+        render.assert_called_once_with(home + "list?pn=0", "", 600)
+
 with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
         patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
         patch("fetch.socket.getaddrinfo", return_value=[(2,1,6,"",("0.0.0.0",0))]) as local, \

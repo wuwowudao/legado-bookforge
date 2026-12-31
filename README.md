@@ -5,9 +5,9 @@
 <p align="center">从公开书目页生成<b>阅读（Legado）3.0</b> 书源，或导入 JSON，批量检验并导出通过项。</p>
 
 <p align="center">
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.6">正式版 v0.7.6</a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.6/legado-bookforge-0.7.6.apk"><b>安卓 APK</b></a> ·
-  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.6/legado-bookforge-0.7.6.zip"><b>电脑 ZIP</b></a>
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.7">正式版 v0.7.7</a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.7/legado-bookforge-0.7.7.apk"><b>安卓 APK</b></a> ·
+  <a href="https://github.com/wuwowudao/legado-bookforge/releases/download/v0.7.7/legado-bookforge-0.7.7.zip"><b>电脑 ZIP</b></a>
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 2. 点 **工坊直检**，工坊会按勾选的项目联网检查，无需打开阅读。直检会替换当前筛选范围内所有页的旧结果。
 3. 点 **导出书源**。打开阅读，进入 **书源管理 → 本地导入**，选择刚导出的 JSON。
 
-如果旧报告提示搜索表单无法核对、发现脚本调用过多，或打开排行榜后目录返回 404，升级到 v0.7.6 后点 **仅复测异常**。新版能识别更多公开查询表单，分批处理较长的繁简分类列表。
+如果旧报告提示无法解析 XPath、发现列表、JSON5 参数或入口模板，升级到 v0.7.7 后点 **仅复测异常**。新版能跳过部分列表的标题行，也能识别几种旧书源中的格式错误。
 
 ### 怎样看检验结果
 
@@ -62,7 +62,7 @@
 - **仅预检规则** 不访问网站。要验证书源能否打开，请点 **工坊直检**。
 - **导出报告** 可选全部、仅异常或当前筛选，含网址和检验详情。导入阅读请用 **导出书源** 生成的文件。
 
-**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.6 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
+**如何更新？** 在 **使用指南 → 检查更新** 可以立即检查或关闭自动检查。v0.7.7 默认在检查成功 24 小时后再次打开时检查。失败后，等 15 分钟再回到应用就会重试。下载和安装都需要你确认。
 
 **开代理后全都失败怎么办？** 点 **检测当前网络**。如果代理返回虚拟地址，了解域名查询的隐私说明后可开启 **备用 DNS** 并复测。点单条查看实际错误。「请求头」「正则替换」是用到的规则功能。
 

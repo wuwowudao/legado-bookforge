@@ -726,6 +726,12 @@ def parse(raw, field=False, depth=0):
         if field and path.endswith("@html") and not path.endswith("/@html"):
             return ("xpath_html", sub(path[:-5], False))
         expr = path[7:] if path.lower().startswith("@xpath:") else path
+        # Legado list rules sometimes append a zero-based exclusion to
+        # an XPath. Keep it outside the XPath parser and its predicates.
+        exclude = re.search(r"![0-9]{1,5}(?::[0-9]{1,5}){0,15}$", expr)
+        if exclude:
+            expr = expr[:exclude.start()]
+            return ("exclude", ("xpath", xpath(expr), expr), exclude[0])
         return ("xpath", xpath(expr), expr)
     if (
         path.lower().startswith("@json:")
@@ -879,6 +885,10 @@ def evaluate(root, node, limit=3000, *, list_input=False):
             raise Unsupported("JSONPath 与响应类型不匹配") from None
     if typ == "xpath_html":
         return [raw_text(x) for x in evaluate(root, node[1], limit)]
+    if typ == "exclude":
+        # Fetch enough rows for a one-book sample even if it skips a header.
+        rows = evaluate(root, node[1], limit + 1 + node[2].count(":"))
+        return indexed(rows, node[2])[:limit]
     if typ == "xpath":
         try:
             source = root if isinstance(root, XPathElement) else raw_text(root)
