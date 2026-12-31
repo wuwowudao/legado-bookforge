@@ -351,6 +351,17 @@ class DirectRegression(unittest.TestCase):
         self.assertEqual(evaluate(row, script), ['@put:{"bad":"$.id"}'])
         self.assertNotIn("bad", self.ctx.variables)
 
+    def test_js_template_field_inside_string_allows_safe_identifiers(self):
+        rule = parse('@js:var t="bid={{$.sourceId}}&n={{$.id}}";t', True)
+        self.assertEqual(evaluate({"sourceId": "hy_145565", "id": 42}, rule),
+                         ["bid=hy_145565&n=42"])
+        for value in ('abc&token=1', 'a"b', "a'b", "a\\\\b", "长" * 65):
+            with self.subTest(value=value), self.assertRaises(Unsupported):
+                evaluate({"sourceId": value, "id": 1}, rule)
+        outside = parse("@js:var t={{$.sourceId}};t", True)
+        with self.assertRaisesRegex(Unsupported, "脚本字段"):
+            evaluate({"sourceId": "hy_145565"}, outside)
+
     def test_inline_put_keeps_the_replacement_after_the_selector(self):
         page = BeautifulSoup('<a href="/story">春天[连载]</a>', "html.parser")
         rule = parse(r'a@text@put:{url:"a@href"}##\[.+?\]', True)

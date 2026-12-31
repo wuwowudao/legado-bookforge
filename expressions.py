@@ -962,10 +962,29 @@ def evaluate(root, node, limit=3000, *, list_input=False):
         script = node[2]
         if "{{" in script:
 
+            def in_string(m):
+                quote, escaped, i = None, False, 0
+                while i < m.start():
+                    ch = script[i]
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif quote:
+                        if ch == quote:
+                            quote = None
+                    elif ch in ("'", '"', "`"):
+                        quote = ch
+                    i += 1
+                return quote is not None
+
             def field_id(m):
                 token = value(root, parse(m[1], True))
                 # A field is data. Do not splice arbitrary identifiers or
-                # expressions from a page into executable JS.
+                # expressions from a page into executable JS. Inside a
+                # quoted string a short identifier-like value is data too.
+                if in_string(m) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", token):
+                    return token
                 if not re.fullmatch(r"-?[0-9]{1,30}|true|false", token):
                     raise Unsupported("脚本字段 " + m[1] + " 缺失或不是数字、布尔值")
                 return token
