@@ -340,8 +340,19 @@ public class MobileTest {
     @Test public void directCheckReplacesPriorResultsWithoutPreflightOrDevice() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             waitFor(activity, "typeof catalog === 'object' && catalog.size === 2394");
-            eval(activity, "$('verify').click();"
-                + "append(Array.from({length:10},(_,i)=>({input:{bookSourceName:'test'+i,"
+            eval(activity, "$('verify').click()");
+            assertEquals("true", eval(activity, "(()=>{"
+                + "const input={header:'@js:JSON.stringify({Accept: \"text/html\"})',"
+                + "ruleSearch:{kind:'$.tag',bookUrl:'{{book.kind}}'},"
+                + "ruleBookInfo:{author:'$.writer@put:{bid:bookId}',intro:'unused'},"
+                + "ruleToc:{chapterUrl:'@get:{bid}'}};"
+                + "const direct=requestFor({input},false,null,true).source;"
+                + "const preview=requestFor({input},false,null,false).source;"
+                + "return direct.ruleSearch.kind==='$.tag' && direct.header===input.header"
+                + " && direct.ruleBookInfo.author===input.ruleBookInfo.author"
+                + " && !direct.ruleBookInfo.intro && !preview.header"
+                + " && !preview.ruleBookInfo.author;})()"));
+            eval(activity, "append(Array.from({length:10},(_,i)=>({input:{bookSourceName:'test'+i,"
                 + "bookSourceUrl:'https://test'+i+'.example.org/'}})), '导入');"
                 + "rows.forEach(r=>r.status='unsupported'); rows[0].deviceAt=1; rows[0].status='passed';render();"
                 + "window.directCalls=[];window.bookforgeRequest=async (ep,v)=>{"

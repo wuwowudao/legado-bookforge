@@ -477,3 +477,33 @@ with patch("fetch._phone_proxy", return_value="http://127.0.0.1:8123"), \
         assert reader(home)[1].text == "模拟页面"
         assert download.call_args.args[3:] == ("http://127.0.0.1:8123", "93.184.216.34")
         assert download.call_args.kwargs.get("tunnel") is True
+
+# Query-only rankings must survive device profile removal on the packaged engine.
+from requests_legacy import lookup_link
+token = current.set(Session(home, "", False, independent=True, mode="发现"))
+try:
+    profile = "&androidid=sample&mac=sample&channelCode=sample"
+    for path, data, expected in (
+        ("/fiction/search/channel", "app=midu&second_channel=3 &status=0&page={{page-1}}&rank=",
+         b"app=midu&second_channel=3&status=0&page=0&rank="),
+        ("/api/rankBookList", "current={{page}}&pindao=1&appname=lingmao&rankType=1&pageSize=30" + profile,
+         b"current=1&pindao=1&appname=lingmao&rankType=1&pageSize=30"),
+    ):
+        raw = path + "," + json.dumps({"method": "POST", "body": data})
+        assert make_request(raw, "发现", declared=True).body == expected
+    link = home + "api/book/info?bookId=42"
+    assert lookup_link(link + profile) == link
+finally:
+    current.reset(token)
+
+# The native entry must preserve the same helper fields as the packaged UI.
+from native_check import project
+projected = project({
+    "ruleSearch": {"kind": "$.tag", "bookUrl": "{{book.kind}}"},
+    "ruleBookInfo": {"author": "$.writer@put:{bid:bookId}", "intro": "unused"},
+    "ruleToc": {"chapterUrl": "@get:{bid}"},
+    "header": '@js:JSON.stringify({Accept:"text/html",Cookie:"ignored"})',
+})
+assert projected["safeHeaders"] == {"Accept": "text/html"}
+assert projected["ruleSearch"]["kind"] == "$.tag"
+assert projected["ruleBookInfo"] == {"author": "$.writer@put:{bid:bookId}"}

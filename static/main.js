@@ -1428,7 +1428,11 @@ function requestFor(r, repair, rules, independent = false, term = "") {
         /eval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)/.test(JSON.stringify(r.input)))
       source.bookSourceComment = helper;
   }
-  if (r.input.header) {
+  if (independent && window.bookforgeRequest && typeof r.input.header === "string" &&
+      /^\s*(?:@js\s*:|<js>)\s*JSON\s*\.\s*stringify\s*\(/i.test(r.input.header)) {
+    // Only the local Android parser accepts this inert wrapper. No JS evaluation.
+    source.header = r.input.header;
+  } else if (r.input.header) {
     try {
       const raw =
         typeof r.input.header === "string"
@@ -1467,6 +1471,21 @@ function requestFor(r, repair, rules, independent = false, term = "") {
       !Object.keys(source[name]).length
     )
       source[name] = { bookList: "" };
+  }
+  if (independent) {
+    const info = r.input.ruleBookInfo;
+    for (const key of ["author", "kind", "lastChapter", "intro", "wordCount", "coverUrl"]) {
+      if (typeof info?.[key] === "string" && info[key].includes("@put"))
+        source.ruleBookInfo[key] = info[key];
+    }
+    if (["searchUrl", "exploreUrl", ...Object.keys(fields)].some(
+      (key) => JSON.stringify(source[key])?.includes("book.kind"),
+    )) {
+      for (const group of ["ruleSearch", "ruleExplore", "ruleBookInfo"]) {
+        const kind = r.input[group]?.kind;
+        if (typeof kind === "string") source[group].kind = kind;
+      }
+    }
   }
   if (term && source.ruleSearch && typeof source.ruleSearch === "object") {
     source.ruleSearch.checkKeyWord = term;

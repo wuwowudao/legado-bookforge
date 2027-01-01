@@ -334,25 +334,90 @@ def public_chapter_post(url, base, options):
             and all(re.fullmatch("[0-9]{1,20}", value) for value in ids.values()))
 
 
+# These older app templates copy the same device profile into every step.
+# Remove it before expanding values. Never edit the source or its options.
+_PROFILE_FORM_PATHS = {
+    "/api/search", "/api/rankBookList", "/api/search/lib", "/api/book/info",
+    "/api/book/chapters", "/api/chapter/info",
+}
+_PROFILE_FIELDS = {
+    "versionname", "device", "androidid", "mac", "manufacturer", "channelcode",
+    "userid", "channel",
+}
+_VIVO_FIELDS = {
+    "/book/search.do": {"keyword", "page", "size", "tab"},
+    "/book/store/labels/landing/page.do": {"label", "size", "page", "completeStatus"},
+    "/book/detail.do": {"bookId", "order"},
+    "/book/catalogue.do": {"bookId", "order", "page", "size"},
+    "/book/chapter/content.do": {"bookId", "chapterId", "order"},
+}
+
+
+def _lookup_fields(target, fields):
+    if not isinstance(fields, dict) or target.hostname != "vreader.vivo.com.cn":
+        return fields
+    keep = _VIVO_FIELDS.get(target.path)
+    if not keep:
+        return fields
+    if any(_SENSITIVE_FIELD.search(str(k)) for k in fields):
+        raise Unsupported("不发送带凭据的 JSON")
+    result = {k: v for k, v in fields.items() if k in keep}
+    if not result or any(isinstance(v, (dict, list)) for v in result.values()):
+        raise Unsupported("无法核对书目查询字段")
+    return result
+
+
+def _lookup_form(target, data):
+    if target.path not in _PROFILE_FORM_PATHS or not isinstance(data, str):
+        return data
+    pairs = [(unquote_plus(item.partition("=")[0]).lower(), item) for item in data.split("&")]
+    if not any(k in ("androidid", "mac") for k, _ in pairs):
+        return data
+    result = "&".join(item for k, item in pairs if k not in _PROFILE_FIELDS)
+    if not result:
+        raise Unsupported("缺少书目查询字段")
+    return result
+
+
+def lookup_link(url):
+    """Keep the query's original escaping when discarding profile fields."""
+    target = urlsplit(url)
+    if target.path not in ("/api/book/info", "/api/book/chapters"):
+        return url
+    query = _lookup_form(target, target.query)
+    if query == target.query:
+        return url
+    return target._replace(query=query.rstrip("&")).geturl()
+
+
 def _public_discovery_form(url, base, data):
-    """Public discovery APIs seen in real sources. The body stays fixed."""
+    """Return a checked, data-only form for a known same-origin listing."""
     if not isinstance(data, str) or not data:
-        return False
+        return None
     target = urlsplit(url)
     origin = urlsplit(base)
     if (target.scheme not in ("http", "https") or target.query or target.fragment
             or target[:2] != origin[:2]):
-        return False
+        return None
     if (target.hostname == "vreader.vivo.com.cn"
             and target.path == "/book/store/labels/landing/page.do"):
-        return (data.lstrip().startswith("{")
-                and re.search(r'"page"\s*:\s*\{\{\s*page(?:\s*-\s*1)?\s*\}\}', data)
-                is not None)
+        if data.lstrip().startswith("{") and re.search(
+                r'"page"\s*:\s*\{\{\s*page(?:\s*-\s*1)?\s*\}\}', data):
+            return data
     if (target.hostname and target.hostname.endswith(".chaoxing.com")
-            and target.path == "/circlemarket/getBook"):
-        return bool(re.fullmatch(
-            r"start=\{\{\s*page(?:\s*-\s*1)?\s*\}\}&size=25&channelId=\d{1,12}", data))
-    return False
+            and target.path == "/circlemarket/getBook"
+            and re.fullmatch(r"start=\{\{\s*page(?:\s*-\s*1)?\s*\}\}&size=25&channelId=\d{1,12}", data)):
+        return data
+    if target.scheme == "https" and target.path == "/fiction/search/channel":
+        match = re.fullmatch(
+            r"app=midu&second_channel=[0-9]{1,6} ?&status=0&page=\{\{page-1\}\}&rank=", data)
+        if match:
+            return data.replace(" &status=", "&status=")
+    if target.path == "/api/rankBookList" and re.fullmatch(
+            r"current=\{\{page\}\}&pindao=1&appname=lingmao&rankType=1&pageSize=(?:[1-9][0-9]?|100)",
+            data):
+        return data
+    return None
 
 
 _SENSITIVE_PATH = re.compile(
@@ -408,10 +473,11 @@ def declared_post(url, base, options, *, kind):
                         check(item)
 
             check(obj)
+            obj = _lookup_fields(target, obj)
             body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif isinstance(raw_body, str):
-            body = encode_form(raw_body, charset, False)
+            body = encode_form(_lookup_form(target, raw_body), charset, False)
             ctype = "application/x-www-form-urlencoded"
         else:
             return None
@@ -616,6 +682,7 @@ def make_request(raw, mode, *, declared=False):
             if isinstance(data, str) and "<" in data and "," in data:
                 data = _page_alternative(data, ctx.env.get("page", 1))
             target = urlsplit(url)
+            data = _lookup_form(target, data)
             plain_form = (direct_entry and not use_webview
                           and opts.keys() <= {"method", "body", "charset"})
             # Old public search forms sometimes include an unrelated login
@@ -669,10 +736,15 @@ def make_request(raw, mode, *, declared=False):
                 if same_host:
                     feature("仅提交公开搜索词")
             key = str(current.get().env.get("key") or "")
-            try:
-                probe = expand(str(data), static=ctx.static)
-            except Problem:
-                probe = str(data)
+            if mode == "搜索":
+                # Check the keyword in the data we will send. A discarded
+                # profile field must not count as a search term or run JS.
+                if target.hostname == "vreader.vivo.com.cn" and target.path == "/book/search.do":
+                    data = _lookup_fields(target, loose_object(data) if isinstance(data, str) else data)
+                try:
+                    probe = expand(str(data), static=ctx.static)
+                except Problem:
+                    probe = str(data)
             if (direct_entry and not use_webview and data == "x=1"
                     and h.keys() <= {"Content-Type"} and _public_query_form(url, base, mode, key)):
                 feature("从网址核对搜索词" if mode == "搜索" else "公开排行首页")
@@ -680,7 +752,8 @@ def make_request(raw, mode, *, declared=False):
                   and _public_rank_form(url, base, data, ctx.env.get("page"))):
                 feature("公开排行首页")
             elif (plain_form and mode == "发现"
-                  and _public_discovery_form(url, base, data)):
+                  and (form := _public_discovery_form(url, base, data)) is not None):
+                data = form
                 feature("公开发现表单")
             elif mode != "搜索":
                 raise Unsupported("无法核对公开发现表单，未发送 POST")
@@ -711,6 +784,7 @@ def make_request(raw, mode, *, declared=False):
                         data,
                     )
                 obj = data if not isinstance(data, str) else loose_object(data)
+                obj = _lookup_fields(target, obj)
 
                 def render(x):
                     if isinstance(x, str):

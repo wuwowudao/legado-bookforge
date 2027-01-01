@@ -1,5 +1,14 @@
 # 版本记录
 
+## [v0.7.10](https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.10) · 分类、排行与请求隐私
+
+- 直检支持两类公开的分类和排行表单，兼容分类编号末尾多出的空格。继续核对同源地址、分页和允许的字段。
+- 在已识别的搜索、发现、详情、目录和章节请求中过滤书源自带的设备标识。保留检验需要的书籍和章节编号。
+- 修复直检时部分详情字段的 `@put` 赋值丢失、后续规则读取不到 `book.kind` 的问题。
+- 安卓完整界面可将静态 `@js:JSON.stringify(...)` 请求头交给本机解析器，与原生直检共用筛选规则。不会执行请求头脚本。
+
+[逐项对照与复测方法](docs/direct-check-comparison.md)
+
 ## [v0.7.9](https://github.com/wuwowudao/legado-bookforge/releases/tag/v0.7.9) · 请求头、WebView 轮询与脚本上限
 
 - 系统 HTTP 代理下，除 `198.18.0.0/15` 外，IPv6 fake-ip（`2001:2::/48`）也按原域名交给代理解析，继续校验原站点 HTTPS 证书。

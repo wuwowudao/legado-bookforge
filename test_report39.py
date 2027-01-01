@@ -34,7 +34,8 @@ class FakeResponse:
 class FakeIpProxyTest(unittest.TestCase):
     def test_ipv4_and_ipv6_fake_ip_go_through_system_proxy(self):
         response = FakeResponse("<div>春天</div>")
-        with patch("fetch._phone_proxy", return_value="http://127.0.0.1:8080"), \
+        with patch.dict(os.environ, {"https_proxy": "", "HTTPS_PROXY": "", "SSL_CERT_FILE": ""}), \
+                patch("fetch._phone_proxy", return_value="http://127.0.0.1:8080"), \
                 patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
                 patch("fetch._system_ips", return_value=("198.18.1.22", "2001:2::d")), \
                 patch("fetch._phone_addresses", return_value=("198.18.1.22", "2001:2::d")), \

@@ -40,6 +40,7 @@ from requests_legacy import (
     declared_request,
     decode_rules,
     headers,
+    lookup_link,
     make_request,
     public_headers,
     headers_allowed,
@@ -326,6 +327,8 @@ def links(page, rule, names, single=True, *, skip_book=None):
                 row, rule["isVip"]
             ).lower() not in ("", "false", "0", "null")
         address = clean(urljoin(base, href)) if href else base
+        if href and session and session.independent and options is None:
+            address = lookup_link(address)
         if skip_book and address == skip_book:
             continue
         if names == BOOK and "catalogPost" in rule:
@@ -779,6 +782,8 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
         href = strip_link_options(href)
         address = clean(urljoin(base, href)) if href else base
         session = current.get()
+        if href and session and session.independent and options is None:
+            address = lookup_link(address)
         if options is not None and session is not None and session.independent:
             request = declared_request(address, session.base, options, kind="toc")
             if request is None:

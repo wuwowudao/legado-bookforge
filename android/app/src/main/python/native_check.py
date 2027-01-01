@@ -74,6 +74,19 @@ def project(item):
                 source[field] = {"bookList": ""}
         elif obj:
             source[field] = obj
+    # Extra fields can carry @put variables used by later requests.
+    # Keep only those rules, not arbitrary metadata or unused scripts.
+    info = item.get("ruleBookInfo")
+    if isinstance(info, dict):
+        for key in ("author", "kind", "lastChapter", "intro", "wordCount", "coverUrl"):
+            if isinstance(info.get(key), str) and "@put" in info[key]:
+                source["ruleBookInfo"][key] = info[key]
+    if any("book.kind" in json.dumps(source.get(k), ensure_ascii=False)
+           for k in ("searchUrl", "exploreUrl", *FIELDS)):
+        for group in ("ruleSearch", "ruleExplore", "ruleBookInfo"):
+            obj = item.get(group)
+            if isinstance(obj, dict) and isinstance(obj.get("kind"), str):
+                source[group]["kind"] = obj["kind"]
     if item.get("jsSource") or str(item.get("mainJs") or "").strip():
         source["jsSource"] = True
     return source
