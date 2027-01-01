@@ -50,6 +50,29 @@ class DirectTest(unittest.TestCase):
             self.source, reader=self.read, options={"independent": True}, **kw
         )
 
+    def test_empty_search_list_does_not_blame_optional_detail_init(self):
+        self.source["ruleBookInfo"]["init"] = ".detail"
+        self.pages[HOME + "find"] = "<p>无搜索结果</p>"
+        self.assertIn("书籍列表为空", self.check()["error"])
+        self.source["bookUrlPattern"] = r".*/find"
+        self.assertIn("详情初始化规则未匹配", self.check()["error"])
+
+    def test_toc_path_template_and_chapter_json_query(self):
+        from urllib.parse import quote
+        self.source["ruleSearch"]["name"] = 'text@put:{"bid":"data-id"}'
+        self.source["ruleBookInfo"]["tocUrl"] = "/books/@get:{bid}.html@href"
+        self.pages[HOME + "find"] = '<div class="book-list"><a data-id="7" href="/novel/1">春天</a></div>'
+        self.pages[HOME + "books/7.html"] = '<div class="chapters"><a href="?chapterid=9">章节</a></div>'
+        prefix = "/Service/ServiceMethod?requestData="
+        payload = '{"Method":"chapter_getdetail","Parameters":{"chapterid":9,"notdefault":1}}'
+        self.source["ruleToc"]["chapterUrl"] = (
+            r"href##chapterid=(\d+)##" + prefix + payload.replace("9", "$1") + "###"
+        )
+        last = HOME + prefix[1:] + quote(payload, safe="")
+        self.pages[last] = '<div id="content">春天</div>'
+        self.assertEqual(self.check()["status"], "passed")
+        self.assertEqual(self.calls[-2:], [HOME + "books/7.html", last])
+
     def test_next_link_scripts_get_arrays_without_changing_normal_fields(self):
         from bs4 import BeautifulSoup
 

@@ -255,6 +255,28 @@ def _legacy_search_fields(path, data):
     return None
 
 
+def _paired_search(origin, target, data):
+    """Match only declared public mobile/desktop endpoints, never a shared suffix."""
+    if (origin.scheme not in ("http", "https") or target.query or target.fragment
+            or (origin.scheme == "https" and target.scheme != "https")
+            or not same_site(origin.hostname, target.hostname)):
+        return False
+    # Match full authorities so neither ports nor other subdomains are inferred.
+    site = re.fullmatch(r"(?:(www|m)\.)?([a-z0-9][a-z0-9-]{0,62}\.(?:com|org))", origin.netloc)
+    if not site:
+        return False
+    role, domain = site.groups()
+    if target.path == "/cx/searchbooks":
+        return (role in (None, "m") and target.scheme == "https"
+                and target.netloc == "cxb-pro." + domain
+                and data == "keyword={{key}}&pageNo={{page}}")
+    if target.path == "/s.php":
+        return (role == "www" and target.netloc == "m." + domain
+                and data == "s={{key}}&type=articlename")
+    return (target.path == "/search.html" and target.scheme == "https"
+            and not role and target.netloc == "www." + domain and data == "searchkey={{key}}")
+
+
 def _public_rank_form(url, base, data, page):
     target = urlsplit(url)
     return (target.scheme == "https" and target[:2] == urlsplit(base)[:2]
@@ -408,7 +430,17 @@ def _public_discovery_form(url, base, data):
             and target.path == "/circlemarket/getBook"
             and re.fullmatch(r"start=\{\{\s*page(?:\s*-\s*1)?\s*\}\}&size=25&channelId=\d{1,12}", data)):
         return data
+    if (target.scheme == "https" and target.path == "/categorysetajax/getcategorydetailinfo.do"
+            and _category_page(data)):
+        return data
+    if target.scheme == "https" and target.path == "/Service" and data == (
+        'requestData={"Method":"book_byshuyuansearch","Parameters":'
+        '{"index":"{{page-1}}","state":0,"sort":0,"parentclassid":"0"}}'
+    ):
+        return data
     if target.scheme == "https" and target.path == "/fiction/search/channel":
+        if re.fullmatch(r"app=midu&second_channel=[0-9]{1,6}&status=&rank=&page=\{\{page-1\}\}", data):
+            return data
         match = re.fullmatch(
             r"app=midu&second_channel=[0-9]{1,6} ?&status=0&page=\{\{page-1\}\}&rank=", data)
         if match:
@@ -418,6 +450,83 @@ def _public_discovery_form(url, base, data):
             data):
         return data
     return None
+
+
+def _category_page(data):
+    return re.fullmatch(r"id=[1-9][0-9]{0,5}&page=\{\{page\}\}&pagesize=10", data) is not None
+
+
+_BOOK_API = "/proxy/api/new-content-read/"
+_CATEGORY_API = "/proxy/api/bff/"
+
+
+def _anonymous_fields(path, kind, fields):
+    """Rebuild the public query for each step. No login, unlock or write routes."""
+    def number(name, minimum=1, maximum=10**18):
+        value = fields.get(name)
+        return type(value) is int and minimum <= value <= maximum
+
+    if kind == "script" and path == _CATEGORY_API + "apk-search-taxonomy-v1":
+        return {}
+    if kind == "listing" and path == _CATEGORY_API + "apk-search-result-v1":
+        term = fields.get("q")
+        if isinstance(term, str) and re.fullmatch(r"[\w -]{1,40}", term) and term.strip():
+            return {"q": term, "page": 0, "pageSize": 20, "source": "category_tag", "sort": "relevance"}
+    if kind in ("detail", "toc") and path == _BOOK_API + "get-book-detail" and number("book_id"):
+        return {"book_id": fields["book_id"]}
+    if kind == "script" and number("page", 0, 100):
+        if path == _BOOK_API + "get-book-volumes" and number("book_id"):
+            return {"book_id": fields["book_id"], "page": fields["page"], "page_size": 50}
+        if path == _BOOK_API + "get-volume-chapters" and number("volume_id"):
+            return {"volume_id": fields["volume_id"], "page": fields["page"], "page_size": 50}
+    if kind == "chapter" and path == _BOOK_API + "get-chapter-detail" and number("chapter_id"):
+        return {"chapter_id": fields["chapter_id"], "with_body": 1}
+    return None
+
+
+def _anonymous_request(url, base, opts, kind):
+    """Validate a complete data-only request. Never expand returned options as code."""
+    target = urlsplit(url)
+    if (target.scheme != "https" or target[:2] != urlsplit(base)[:2]
+            or url != "https://" + target.netloc + target.path
+            or opts.get("method") != "POST" or opts.keys() != {"method", "body", "headers"}):
+        return None
+    h = opts["headers"]
+    text = opts["body"]
+    if (not isinstance(h, dict) or h.keys() != {"User-Agent", "Content-Type"}
+            or h["Content-Type"] != "application/json" or not isinstance(text, str) or len(text) > 1024):
+        return None
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    fields = payload.get("d") if isinstance(payload, dict) else None
+    if not isinstance(fields, dict):
+        return None
+    query = _anonymous_fields(target.path, kind, fields)
+    if query is None:
+        return None
+    expected = {"is_encrypted": 0, "platform": "android", "client": "app", "gz": 0,
+                "d": {**query, "security_key": ""}}
+    # Compare the wire format too. This rules out duplicate fields, booleans
+    # in numeric slots and any non-empty key. Use the source's own UA.
+    if text != json.dumps(expected, ensure_ascii=False, separators=(",", ":")):
+        return None
+    feature("匿名书目查询")
+    return Request(clean(url), text.encode("utf-8"), (("Content-Type", "application/json; charset=utf-8"),))
+
+
+def _category_query(target, base, opts):
+    """Anonymous bootstrap requests made while a script builds the menu."""
+    if (target.scheme != "https" or target[:2] != urlsplit(base)[:2]
+            or target.query or target.fragment or not isinstance(opts.get("body"), str)):
+        return False
+    if target.path == "/categorysetajax/getthirdinfobysecondid.do":
+        return opts.keys() == {"method", "body"} and _category_page(opts["body"])
+    if target.path == "/fiction/scene/getCategoryV4":
+        return (opts.keys() == {"method", "body"} and
+                re.fullmatch(r"app=midu&id=[1-9][0-9]{0,5}", opts["body"]) is not None)
+    return False
 
 
 _SENSITIVE_PATH = re.compile(
@@ -497,6 +606,8 @@ def declared_request(url, base, options, *, kind):
     if not isinstance(options, dict):
         return None
     opts = {str(k).lower(): v for k, v in options.items()}
+    if urlsplit(url).path.startswith(_BOOK_API):
+        return _anonymous_request(url, base, opts, kind)
     keys = {"method", "body", "charset", "webview", "webjs", "webviewdelaytime"}
     if set(opts) - keys:
         return None
@@ -601,6 +712,7 @@ def make_request(raw, mode, *, declared=False):
         raw = raw.partition(",")[0]
         feature("忽略搜索框标识")
     address, options = split_options(raw)
+    literal_address = address
     # A displaced closing brace in a numeric page offset. Normalize just
     # complete query values and use expand's bounded arithmetic, never eval.
     address = re.sub(
@@ -669,6 +781,13 @@ def make_request(raw, mode, *, declared=False):
 
     try:
         address = expand(address, encode=enc, static=ctx.static, address=True).strip()
+        if (direct_entry and mode == "发现" and not options and len(address) <= 4096
+                and literal_address.startswith("{{") and literal_address.endswith("}}")
+                and ",{" in address):
+            endpoint, params = split_options(address)
+            listing = _anonymous_request(endpoint, base, params, "listing")
+            if listing is not None:
+                return listing
         address = _page_alternative(address, ctx.env.get("page", 1))
         if len(address) > 4096 or re.search(
             r"[{}<>]|@js:|javascript:|\$\.", address, re.IGNORECASE
@@ -682,6 +801,12 @@ def make_request(raw, mode, *, declared=False):
             if isinstance(data, str) and "<" in data and "," in data:
                 data = _page_alternative(data, ctx.env.get("page", 1))
             target = urlsplit(url)
+            if target.path.startswith(_BOOK_API) or target.path == _CATEGORY_API + "apk-search-taxonomy-v1":
+                if ctx.independent and not direct_entry and "#" not in literal_address:
+                    public = _anonymous_request(url, base, opts, "script")
+                    if public:
+                        return public
+                raise Unsupported("无法核对匿名书目请求，未发送 POST")
             data = _lookup_form(target, data)
             plain_form = (direct_entry and not use_webview
                           and opts.keys() <= {"method", "body", "charset"})
@@ -701,6 +826,11 @@ def make_request(raw, mode, *, declared=False):
                     data = fields
                     feature("仅提交公开搜索字段")
             same_host = target.hostname == urlsplit(base).hostname
+            if (not same_host and plain_form and declared and mode == "搜索"
+                    and literal_address == url and data == opts.get("body")
+                    and _paired_search(urlsplit(base), target, data)):
+                same_host = True
+                feature("同站公开搜索表单")
             # A same-source GET may discover the public search front door.
             # Trust only its observed HTTPS destination for a query-only form.
             if (not same_host and ctx.entry_redirect and mode == "搜索" and not h
@@ -755,6 +885,9 @@ def make_request(raw, mode, *, declared=False):
                   and (form := _public_discovery_form(url, base, data)) is not None):
                 data = form
                 feature("公开发现表单")
+            elif (mode == "发现" and ctx.independent and not direct_entry
+                  and "#" not in literal_address and _category_query(target, base, opts)):
+                feature("公开分类查询")
             elif mode != "搜索":
                 raise Unsupported("无法核对公开发现表单，未发送 POST")
             elif data == "x=1":

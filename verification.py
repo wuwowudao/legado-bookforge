@@ -5,7 +5,7 @@ import re
 import time
 from copy import deepcopy
 from dataclasses import replace
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import pyjson5
 import regex
@@ -326,6 +326,14 @@ def links(page, rule, names, single=True, *, skip_book=None):
             current.get().env["chapter"]["vip"] = value(
                 row, rule["isVip"]
             ).lower() not in ("", "false", "0", "null")
+        if names == TOC and session and session.independent and re.fullmatch(
+            r'/Service/ServiceMethod\?requestData=\{"Method":"chapter_getdetail",'
+            r'"Parameters":\{"chapterid":[1-9][0-9]{0,17},"notdefault":1\}\}', href
+        ):
+            # A replacement can yield literal JSON. Encode just this numeric
+            # chapter query once, before the normal URL and DNS checks.
+            path, _, payload = href.partition("=")
+            href = path + "=" + quote(payload, safe="")
         address = clean(urljoin(base, href)) if href else base
         if href and session and session.independent and options is None:
             address = lookup_link(address)
@@ -403,7 +411,10 @@ def compile_rules(source, listing, ctx, opts):
                 parsed["reverse"] = raw.startswith("-")
                 raw = raw.removeprefix("-").removeprefix("+")
             if k == "tocUrl":
-                if raw == "option.value":
+                if re.fullmatch(r"/[\w/-]+/@get:\{[\w-]+\}\.html?@href", raw):
+                    # An explicit path is already a link, not a CSS selector.
+                    raw = raw.removesuffix("@href")
+                elif raw == "option.value":
                     raw = "option@value"
                 elif re.fullmatch(r"(?:text|class|id)\.[^@#\s]+", raw):
                     raw += "@href"
@@ -739,10 +750,17 @@ def apply_stage(stage, page, parsed, kind, ctx, source):
                 and raw
                 and (direct or (not pattern and not listed))
             ):
-                root = info_root(
-                    doc,
-                    {"init": parse(string(info, "init"))} if info.get("init") else {},
-                )
+                try:
+                    root = info_root(
+                        doc,
+                        {"init": parse(string(info, "init"))} if info.get("init") else {},
+                    )
+                except Mismatch:
+                    # A speculative detail fallback must not obscure the
+                    # original empty list. A declared detail URL is different.
+                    if direct or "bookList" not in parsed:
+                        raise
+                    raise Mismatch("书籍列表为空") from None
                 title = value(root, parse(raw, True))
                 if title:
                     return (title, base), f"入口返回详情页 · 《{title}》"

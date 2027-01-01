@@ -1,6 +1,6 @@
 # 直检问题对照与复测
 
-本次从 v0.7.9 复现，修复进入 v0.7.10。复测时使用公开接口和合成数据。本文不保存书源文件、请求参数值或用户报告。
+本页按版本记录工坊直检的误判和复测方式。复测时使用公开接口和合成数据。本文不保存书源文件、请求参数值或用户报告。
 
 ## 参考项目
 
@@ -11,7 +11,20 @@
 | [Legado NG](https://github.com/joestar817/legado_NG/commit/18f1160bb27a97de246f58b9737a54ac39a57f9e) · [GPL-3.0](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/LICENSE) | [规则解析与请求构建分开](https://github.com/joestar817/legado_NG/tree/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/model/analyzeRule)，规则可以读写变量。[依赖](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/gradle/libs.versions.toml)包括 OkHttp、Jsoup 和 JsonPath。 | 上游曾[修复书源 Cookie 和缓存隔离](https://github.com/joestar817/legado_NG/commit/2b5e982dc29224f8aa1ebe0e96ff1af9629358dc)。工坊沿用单次检验的变量作用域，保留必要的赋值规则，不共享登录状态。 |
 | [Mihon](https://github.com/mihonapp/mihon/commit/762f71d4db313f3cf461ce14d59b2bf4d3f93252) · [Apache-2.0](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/LICENSE) | [HttpSource](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/source-api/src/main/kotlin/eu/kanade/tachiyomi/source/online/HttpSource.kt) 分别构造排行、搜索、详情、目录请求。[依赖](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/gradle/libs.versions.toml)包括 OkHttp 和 Jsoup。 | [问题 3177](https://github.com/mihonapp/mihon/issues/3177) 讨论 WebView 与普通请求的请求头差异。工坊分别验证完整界面与原生直检交给引擎的字段，静态请求头由已有解析器筛选。 |
 
-## 逐项结果
+## v0.7.10 → v0.7.11
+
+再次核对了上表项目的维护情况和许可证。Legado NG 最近的提交时间为 2026 年 12 月 29 日，Mihon 在 [2027 年 1 月 1 日](https://github.com/mihonapp/mihon/commit/465689475788040c22005ea8711081c732849526) 仍有代码提交。本次延续分步核对请求和隔离书源状态的做法。
+
+| 旧版现象 | 修复 | 如何复测 |
+| --- | --- | --- |
+| 搜索表单提交到同一站点的另一个主机时提前报错 | 只接受已知主机组合、路径和表单模板。继续拦截协议降级和额外动作 | 用含中文和 `&` 的关键词分别验证 GBK、UTF-8 和拒绝条件 |
+| 分类菜单取得数据后，列表请求被拦截 | 分别核对菜单、分类列表、详情、分卷和章节读取接口，限制参数与请求来源 | 检查分页、空筛选条件和匿名参数，拒绝带凭据、写操作或额外字段的请求 |
+| 界面网址中的 `android.` 被当成系统调用，公开菜单因未用到的配置函数而停止 | 只在扫描时识别网址前缀，拦截实际的登录头写入。分类缓存只在当前入口保留 | 分别测试网址、插值内系统调用、未调用的函数、实际调用和不同入口的缓存隔离 |
+| 搜索回调和分类数组被判定为动态代码 | 已识别的回调只读取 JSON，菜单只能向已知的两个数组追加数据 | 追加代码和未知回调仍拒绝。用合成数据在安卓引擎复测 |
+| 目录地址带有多余的提取后缀，章节链接包含未编码的 JSON | 识别明确的目录路径模板，对已知章节编号查询只编码一次 | 从合成列表读取编号并逐项核对实际请求地址 |
+| 空搜索结果提示详情初始化失败 | 保留列表为空的提示。网址明确匹配详情规则时仍报告详情错误 | 对空列表和明确的详情网址分别断言错误原因 |
+
+## v0.7.9 → v0.7.10
 
 | v0.7.9 可复现的问题 | v0.7.10 的处理 | 验证方式 |
 | --- | --- | --- |

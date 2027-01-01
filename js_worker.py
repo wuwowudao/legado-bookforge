@@ -310,6 +310,20 @@ RUNTIME = r"""
       };
       // An inert argument list is allowed. Page text is never used as code.
       const invalidData = () => call("invalidData", "");
+      const __bfSearchContent = text => {
+        const match = /^\s*search\s*\(([\s\S]*)\)\s*;?\s*$/.exec(String(text));
+        if (!match) return invalidData();
+        let arg;
+        try { arg = JSON.parse(match[1]); } catch (_) { return invalidData(); }
+        if (!arg || !Object.hasOwn(arg, "content")) return invalidData();
+        return arg.content;
+      };
+      const __bfAppendCategory = (first, second, index, item) => {
+        const list = index === 1 || index === "1" ? first :
+                     index === 2 || index === "2" ? second : null;
+        if (!Array.isArray(list)) return invalidData();
+        return list.push(item);
+      };
       const __bfData = (literal, handlers) => {
         const m = /^\s*([A-Za-z]+)\(([\s\S]*)\)\s*;?\s*$/.exec(String(literal));
         if (!m || !Object.hasOwn(handlers,m[1]) || !["d","x","decryptFunc"].includes(m[1]))
@@ -573,11 +587,18 @@ RUNTIME = r"""
         return values;
       }
       Object.assign(globalThis, env, {
-        __bfData, __bfOrder, __bfFields, CryptoJS, __bfLegacy,
+        __bfData, __bfSearchContent, __bfAppendCategory, __bfOrder, __bfFields, CryptoJS, __bfLegacy,
         __bfLength: value => typeof value === "string" || value instanceof String
           ? value.length : value.length(),
+        __bfRejectHeaderWrite: () => call("headerWrite", ""),
         __bfLiteral: text=>call("literal", String(text)),
-        result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie, cache: {get, put},
+        result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie,
+        // The file cache lives only in the bounded variables for this entry.
+        // No file paths or persistent storage are exposed to scripts.
+        cache: {get, put,
+          getFile: key => Object.hasOwn(vars, "file:" + key) ? get("file:" + key) : null,
+          putFile: (key, value) => put("file:" + key, value),
+        },
         org: {jsoup: {Jsoup: Jsoup}}, org_jsoup: {Jsoup: Jsoup},
         Packages: {jsoup: {Jsoup: Jsoup}, org: {jsoup: {Jsoup: Jsoup}}, java: {util: {ArrayList}}},
         console: {log: noop, warn: noop, error: noop, info: noop},

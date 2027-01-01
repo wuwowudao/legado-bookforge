@@ -181,6 +181,13 @@ def adapt_script(script):
         ):
             feature("保留本地选择器，未加载可选外部脚本")
             return "result"
+    # Some public menus define an optional preference setter alongside the
+    # read-only path. Even in that narrow form a call must stop the check.
+    if "function setHeaders(" in script:
+        script = re.sub(
+            r'\bsource\.putLoginHeader\("#"\s*\+\s*JSON\.stringify\((?:map|oldMap)\)\)',
+            "__bfRejectHeaderWrite()", script,
+        )
     if "eval" not in script:
         return script
     script = script.replace('eval("(" + b[1] + ")")', "__bfLiteral(b[1])")
@@ -188,6 +195,19 @@ def adapt_script(script):
     script = script.replace(
         "eval(result.match(/__NUXT__[^<]*/)[0])",
         _NUXT_INIT,
+    )
+    # A search JSONP wrapper exposes just its argument's content field.
+    # Discard the callback declaration, never evaluate the response as JS.
+    if re.fullmatch(
+        r"\s*search\s*=\s*\(result\)\s*=>\s*result\.content\s*;\s*"
+        r"baseUrl\.match\(/&b=/\)\s*\?\s*eval\(result\)\s*:\s*result\s*;?\s*", script
+    ):
+        return "baseUrl.match(/&b=/) ? __bfSearchContent(result) : result"
+    # Some menus construct the name of one of two local arrays. Select it
+    # directly so no input ever becomes an identifier or a statement.
+    script = script.replace(
+        "eval('sort'+type2+'.push(json)')",
+        "__bfAppendCategory(sort1,sort2,type2,json)",
     )
     if "originalOrder" in script:
         script = script.replace(
@@ -227,6 +247,9 @@ def check_script(script, *, library=False):
     # Allow only explicitly mapped value adapters. No Java class loader is exposed.
     scan = re.sub(r"\bPackages\.java\.util\.ArrayList\s*\(", "ArrayList(", script)
     scan = re.sub(r"\btypeof\s+Packages\b", "typeof PackagesShim", scan)
+    # Ignore only a quoted URL prefix in this scan. Keep checking any code
+    # in template interpolations and the rest of the same statement.
+    scan = re.sub(r"""(?i)(['"`])https?://android\.(?=[a-z0-9-]+\.)""", r"\1https://host.", scan)
     if re.search(
         r"\b(?:Packages|JavaImporter|importClass|importPackage|javax|java\.lang|java\.io|java\.net)\b(?!\s*\.)|\bPackages\.(?!org\.jsoup\.|jsoup\.)|\b(?:javax|android)\.|\b(?:source|book)\.(?:bookSourceComment|jsLib)|\b(?:(?-i:Function)|require|import)\s*\(|^\s*throw\b",
         scan,
@@ -287,7 +310,7 @@ def check_script(script, *, library=False):
             "getCookie",
             "digestHex",
         },
-        "cache": {"get", "put"},
+        "cache": {"get", "put", "getFile", "putFile"},
         "cookie": {
             "getCookie",
             "setCookie",
@@ -699,8 +722,20 @@ def _script_fetch(url, body, ctx, *, metadata=False, extra=None):
         from requests_legacy import make_request
 
         # Treat constructed options as data only. Nested scripts are not allowed.
-        if re.search(r"\{\{|@js:|<js>|@get:", url, re.IGNORECASE):
+        # One menu passes an inert page slot in the form. No other nested
+        # template may reach make_request, even in the address or options.
+        checked = url
+        if ctx.independent and ctx.mode == "发现":
+            checked = checked.replace("&page={{page}}&pagesize=10", "&page=1&pagesize=10", 1)
+        if re.search(r"\{\{|@js:|<js>|@get:", checked, re.IGNORECASE):
             raise Unsupported("脚本请求不能嵌套动态规则")
+        if checked != url:
+            from requests_legacy import _category_query, split_options
+
+            address, opts = split_options(url)
+            if (opts.get("method") != "POST" or "{{" in address
+                    or not _category_query(urlsplit(address), ctx.base, opts)):
+                raise Unsupported("脚本请求不能嵌套动态规则")
         request = make_request(url, ctx.mode)
         if isinstance(request, Request) and request.web_view:
             if (not ctx.independent or not ctx.reader or request.body is not None
@@ -890,6 +925,8 @@ def _host_value(ctx, request, root):
 
         feature("数据转换")
         return transform(payload)
+    if kind == "headerWrite":
+        raise Unsupported("检验期间不能写入登录请求头")
     if kind == "invalidData":
         raise Unsupported("网页数据与规则声明的格式不符，未执行网页代码")
     if kind == "encode":

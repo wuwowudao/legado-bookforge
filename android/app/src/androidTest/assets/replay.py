@@ -507,3 +507,35 @@ projected = project({
 assert projected["safeHeaders"] == {"Accept": "text/html"}
 assert projected["ruleSearch"]["kind"] == "$.tag"
 assert projected["ruleBookInfo"] == {"author": "$.writer@put:{bid:bookId}"}
+
+# Direct checks may use a paired public search host and inert JSONP data.
+token = current.set(Session("https://books.org/", "春&夏", False, independent=True, mode="搜索"))
+try:
+    query = "https://www.books.org/search.html," + json.dumps(
+        {"method": "POST", "body": "searchkey={{key}}"}
+    )
+    assert make_request(query, "搜索", declared=True).body == b"searchkey=%E6%98%A5%26%E5%A4%8F"
+    current.get().env["baseUrl"] += "?a=1&b=2"
+    callback = "search=(result)=>result.content; baseUrl.match(/&b=/)?eval(result):result;"
+    assert calculate(callback, 'search({"content":["春天"]});') == ["春天"]
+finally:
+    current.reset(token)
+
+# Menu helpers live only within the entry. An unused preference setter must
+# neither block read-only code nor grant access to login headers.
+token = current.set(Session(home, "", False, independent=True, mode="发现"))
+try:
+    assert calculate("""
+        function setHeaders(map){source.putLoginHeader("#"+JSON.stringify(map))}
+        let sort1=[],sort2=[],type2=2,json="分类";
+        eval('sort'+type2+'.push(json)');
+        cache.putFile("menu",sort2,10);
+        [cache.getFile("menu"),source.getLoginHeader(),`https://android.example.org/${type2}`]
+    """) == ["分类", None, "https://android.example.org/2"]
+    assert calculate('cache.getFile("menu")') == "分类"
+    menu = "/categorysetajax/getcategorydetailinfo.do," + json.dumps(
+        {"method": "POST", "body": "id=7&page={{page}}&pagesize=10"}
+    )
+    assert make_request(menu, "发现", declared=True).body == b"id=7&page=1&pagesize=10"
+finally:
+    current.reset(token)
