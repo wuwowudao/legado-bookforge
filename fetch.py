@@ -227,6 +227,7 @@ class AddressBook(dict):
         self.recovery = []
         self.events = []
         self.consulted = set()
+        self.no_hostname_proxy = set()
         self.origins = {}
         self.stage = ""
         self.mode = ""
@@ -330,17 +331,25 @@ def _lookup(host, label, query, end, book):
         ips = _checked_ips(raw)
     except (OSError, ValueError, urllib3.exceptions.HTTPError):
         raw, ips = (), ()
+    if book is not None and raw and not ips:
+        # A private answer during a refresh rules out proxy-side resolution,
+        # even if the original system answers were all proxy placeholders.
+        try:
+            if not all(_fake_ip(ipaddress.ip_address(v)) for v in raw):
+                book.no_hostname_proxy.add(host)
+        except ValueError:
+            book.no_hostname_proxy.add(host)
     result = "ok" if ips else "nonpublic" if raw else "no_answer"
     _event(book, "dns", result, start, provider=label, count=len(ips))
     return ips
 
 
-def _recover(host, phone_end, backup_end, book, seen=()):
+def _recover(host, phone_end, backup_end, book, seen=(), *, skip_phone=False):
     if not _dns_name(host):
         return
     phone = phone_end is not None
     options = []
-    if phone:
+    if phone and not skip_phone:
         options.append(("phone", _phone_addresses, phone_end))
     if backup_end is not None:
         options.extend((name, query, backup_end) for name, query in _providers(phone))
@@ -394,13 +403,20 @@ def _public_addresses(host, *, pinned=False, dns_deadline=None, phone_deadline=N
     # (198.18.0.0/15 and 2001:2::/48) are only placeholders. The request still goes to the
     # proxy by hostname and keeps normal TLS checks, so no extra resolver or
     # pinned public address is needed. Private and carrier addresses stay blocked.
-    if (proxy_route and not pinned and addresses
-            and all(_fake_ip(ip) for ip in addresses)):
+    virtual = (proxy_route and _dns_name(host) and addresses and len(addresses) == len(ips)
+               and all(_fake_ip(ip) for ip in addresses))
+    if virtual and not pinned:
         return tuple(str(ip) for ip in addresses)
     if pinned and _dns_name(host):
         fresh = next(_recover(host, phone_deadline, dns_deadline, book), ())
         if fresh:
             return fresh
+        # No request has been made yet. If the opted-in resolvers had no
+        # answer, keep the normal Android proxy route. None means hostname
+        # only, never an IP tunnel to a virtual address.
+        if (virtual and phone_deadline is not None and dns_deadline is not None
+                and book is not None and host not in book.no_hostname_proxy):
+            return None
         if phone_deadline is not None or dns_deadline is not None:
             if addresses and all(any(ip in pool for pool, _ in PROXY_POOLS) for ip in addresses):
                 detail = "备用 DNS 也未取得公网地址" if dns_deadline else "可开启备用 DNS 后复测"
@@ -496,23 +512,36 @@ class Request:
 
 def _routes(host, end, public_dns, book, candidates):
     """Give new DNS answers a turn before exhausting one large address list."""
-    def batches():
-        yield tuple(candidates)
-        yield from _recover(host, end if _android() else None,
-                            end if public_dns else None, book, candidates)
+    initial = list(candidates)
+    yield initial[0]
+    alternate = next((ip for ip in initial if (":" in ip) != (":" in initial[0])), None)
+    phone = _android()
+    refreshed = ()
+    # With less time than the three lookup budgets (4 + 2.5 + 4 s),
+    # prefer a second address already in hand before spending time on DNS.
+    early_refresh = (phone and public_dns and len(initial) > 1 and not alternate
+                     and end - time.monotonic() > 10.5)
+    if alternate:
+        initial.insert(1, initial.pop(initial.index(alternate)))
+    elif early_refresh:
+        # After a failed connect, prefer a fresh phone answer to a second
+        # stale IP of the same family. This leaves room for both resolvers
+        # in the four-connection budget. Never refresh on a working route.
+        refreshed = next(_recover(host, end, None, book, candidates), ())
+        candidates.update(dict.fromkeys(refreshed))
 
-    deferred = []
-    for index, batch in enumerate(batches()):
-        ordered = list(batch)
-        alternate = next((v for v in ordered if (":" in v) != (":" in ordered[0])), None)
-        if alternate:
-            ordered.insert(1, ordered.pop(ordered.index(alternate)))
-        # Even a deferred IP is known. Repeating it from a different resolver
-        # must not count as a new route or change its recorded origin.
-        candidates.update(dict.fromkeys(ordered))
-        count = 2 if index == 0 else 1
-        yield from ordered[:count]
-        deferred.extend(ordered[count:])
+    if refreshed:
+        yield refreshed[0]
+        deferred = initial[1:] + list(refreshed[1:])
+    else:
+        yield from initial[1:2]
+        deferred = initial[2:]
+
+    for batch in _recover(host, end if phone else None, end if public_dns else None,
+                          book, candidates, skip_phone=early_refresh):
+        candidates.update(dict.fromkeys(batch))
+        yield batch[0]
+        deferred.extend(batch[1:])
     yield from deferred
 
 
@@ -550,6 +579,8 @@ def download(request, end, addresses, *, public_dns=False):
     if time.monotonic() >= end:
         raise FetchTimeout("域名解析超时")
     resolved = addresses[route_key]
+    if tunnel and resolved is None:
+        tunnel = False
     # Only a failed TCP connect before a GET can be retried. Never replay a POST,
     # a TLS error, a response, a read timeout or a request through a forward proxy.
     retry = not proxy and request.method == "GET"

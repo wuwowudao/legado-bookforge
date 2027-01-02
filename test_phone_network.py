@@ -315,6 +315,59 @@ class CurrentNetworkTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("书籍列表为空", result["error"])
 
+    def test_two_stale_system_ips_and_new_phone_answer_leave_room_for_both_resolvers(self):
+        self.system.return_value = records("1.1.1.1", "9.9.9.9")
+        self.phone.return_value = ("8.8.8.8",)
+        self.primary.return_value = ("8.8.4.4",)
+        self.external.return_value = (PUBLIC,)
+        self.site.side_effect = self.serve_after_connect_errors
+        result = self.check(publicDns=True)
+        self.assertEqual(result["completedSteps"], 8)
+        self.assertEqual([call.args[-1] for call in self.site.call_args_list[:4]],
+                         ["1.1.1.1", "8.8.8.8", "8.8.4.4", PUBLIC])
+        self.assertEqual(result["dnsRecovery"], ["备用 DNS 223.5.5.5 复查成功"])
+
+    def test_different_ip_family_still_gets_the_second_attempt(self):
+        self.system.return_value = records("2606:4700:4700::1111", PUBLIC)
+        self.phone.return_value = ("8.8.8.8",)
+        self.site.side_effect = self.serve_after_connect_errors
+        self.assertEqual(self.check(publicDns=True)["completedSteps"], 8)
+        self.phone.assert_not_called()
+        self.primary.assert_not_called()
+
+    def test_empty_backup_dns_preserves_proxy_hostname_route_across_entries(self):
+        fake = ("198.18.0.2", "2001:2::7")
+        self.system.return_value = records(*fake)
+        self.phone.return_value = fake
+        self.hook("_phone_proxy", "http://127.0.0.1:8123")
+        self.site.side_effect = None
+        self.site.return_value = (HOME, "<p>OK</p>")
+        reader = Reader()
+        reader.public_dns = True
+        for path in ("find", "list"):
+            reader(HOME + path)
+            call = self.site.call_args
+            self.assertEqual(call.args[3], "http://127.0.0.1:8123")
+            self.assertFalse(call.kwargs.get("tunnel"))
+            self.assertEqual(call.args[0].url, HOME + path)
+        self.assertEqual(self.site.call_count, 2)
+        self.primary.assert_called_once()
+        self.external.assert_called_once()
+        self.assertFalse(reader.addresses.recovery)
+
+    def test_mixed_or_private_answers_cannot_fall_back_to_proxy(self):
+        self.hook("_phone_proxy", "http://127.0.0.1:8123")
+        for system, refreshed in [(("198.18.0.1","10.0.0.1"), ()), (("10.0.0.1",), ()),
+                                  (("198.18.0.1",), ("192.168.1.1",)), ((), ())]:
+            with self.subTest(system=system, phone=refreshed):
+                self.system.return_value = records(*system)
+                self.phone.return_value = refreshed
+                reader = Reader()
+                reader.public_dns = True
+                with self.assertRaises(PublicAddressUnavailable):
+                    reader(HOME)
+                self.site.assert_not_called()
+
     def test_private_literal_redirect_and_local_names_are_never_retried(self):
         for host in (
             "127.1",

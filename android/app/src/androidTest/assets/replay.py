@@ -422,7 +422,7 @@ def stale_fixture(request, end, parsed, proxy, ip):
 with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
         patch("fetch._android", return_value=True), \
         patch("fetch._system_ips", return_value=stale), \
-        patch("fetch._phone_addresses", return_value=stale), \
+        patch("fetch._phone_addresses", return_value=stale) as phone_refresh, \
         patch("fetch._phone_primary_dns", return_value=("1.0.0.1", "9.9.9.10")), \
         patch("fetch._query_public_dns", return_value=("93.184.216.34",)) as secondary, \
         patch("fetch._download_at", side_effect=stale_fixture):
@@ -434,6 +434,11 @@ with patch.dict("os.environ", {"HTTPS_PROXY": "", "https_proxy": ""}), \
         attempts = [e for e in record["networkEvents"] if e["kind"] == "request"]
         assert [e["provider"] for e in attempts[:4]] == ["system", "system", "119.29.29.29", "223.5.5.5"]
         assert all(e["provider"] == "223.5.5.5" for e in attempts[3:])
+    phone_refresh.return_value = ("9.9.9.10",)
+    fresh = json.loads(native_direct(json.dumps(two), "", True))
+    assert fresh["status"] == "passed" and len(fresh["steps"]) == 8
+    requests = [e for e in fresh["networkEvents"] if e["kind"] == "request"]
+    assert [e["provider"] for e in requests[:4]] == ["system", "phone", "119.29.29.29", "223.5.5.5"]
     secondary.return_value = ()
     blocked = json.loads(native_direct(json.dumps(two), "", True))
     assert blocked["fault"] == "network" and not blocked["dnsRecovery"]
@@ -587,3 +592,35 @@ try:
     assert values[0]["title"] == "春天" and values[0]["detailedUrl"] == "/details/9"
 finally:
     current.reset(token)
+
+# A proxy's placeholder is never used as a CONNECT target. When all
+# optional lookups are empty, preserve the original proxy hostname route.
+with patch.dict(os.environ, {"HTTPS_PROXY": "", "https_proxy": ""}), \
+        patch("fetch._phone_proxy", return_value="http://127.0.0.1:8123"), \
+        patch("fetch._system_ips", return_value=("198.18.0.1",)), \
+        patch("fetch._phone_addresses", return_value=("198.18.0.1",)), \
+        patch("fetch._phone_primary_dns", return_value=()), \
+        patch("fetch._query_public_dns", return_value=()), \
+        patch("fetch.sys.getandroidapilevel", create=True, return_value=35), \
+        patch("fetch._download_at", return_value=(home, "<div>模拟页面</div>")) as download:
+    reader = fetch.Reader()
+    reader.public_dns = True
+    assert reader(home)[1].text == "模拟页面"
+    assert download.call_args.args[3:] == ("http://127.0.0.1:8123", None)
+    assert not download.call_args.kwargs.get("tunnel")
+    assert not reader.addresses.recovery
+
+# Preserve the explicit API result, even when the HTTP status is 200.
+from verification import verify
+
+for payload, expected in (
+    ({"ok": False, "cnt": 0, "msg": "请求失败，请稍后重试！"}, "api_retry"),
+    ({"retCode": 2, "retMsg": "接口鉴权不合法"}, "api_auth"),
+):
+    checked = verify(
+        {"bookSourceUrl": home, "searchUrl": "/find",
+         "ruleSearch": {"bookList": "$.data[*]", "name": "$.name", "bookUrl": "$.url"}},
+        reader=lambda target: (home, payload), options={"independent": True, "info": False},
+    )
+    assert checked["branches"][0]["reasonCode"] == expected
+    assert not checked["repairable"]

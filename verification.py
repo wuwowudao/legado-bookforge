@@ -72,6 +72,14 @@ class SiteLimit(Problem):
     """A page returned an explicit temporary quota notice."""
 
 
+class ApiRetry(Problem):
+    """An API explicitly requested a later retry, without returning a list."""
+
+
+class ApiAuth(InteractionRequired):
+    """An API rejected the request credentials."""
+
+
 class ChapterUnavailable(Problem):
     """A chapter was removed even though its page returned HTTP 200."""
 
@@ -683,6 +691,22 @@ def extract_content(doc, parsed):
     return check_content(content)
 
 
+def check_api_notice(doc):
+    """Only match complete error envelopes, never user text or partial results."""
+    if not isinstance(doc, dict):
+        return
+    if (doc.keys() == {"ok", "cnt", "msg"} and doc["ok"] is False
+            and type(doc["cnt"]) is int and doc["cnt"] == 0
+            and isinstance(doc["msg"], str) and len(doc["msg"]) <= 48
+            and re.fullmatch(r"请求失败[，,]请稍后(?:重试|再试)[！!。.]?", doc["msg"].strip())):
+        raise ApiRetry("接口提示请求失败，请稍后重试")
+    if (doc.keys() == {"retCode", "retMsg"} and type(doc["retCode"]) is int
+            and doc["retCode"] != 0 and doc["retMsg"] in ("接口鉴权不合法", "接口鉴权失败")):
+        if "匿名分类查询" in current.get().features:
+            raise ApiAuth("接口未接受本次匿名请求，工坊未发送签名")
+        raise ApiAuth("接口未接受本次请求的鉴权信息")
+
+
 def check_notice(message, *, chapter):
     """Match the whole notice, never isolated keywords in a story or a footer."""
     if len(message) > 300:
@@ -1066,6 +1090,7 @@ def execute(source, key, read, ctx, opts):
             previous_page = page
             set_page(*page)
         ctx["page"] = page[0]
+        check_api_notice(page[1])
         if isinstance(page[1], BeautifulSoup):
             title = page[1].title
             if title and re.fullmatch(r"(?i)(登录|用户登录|请先登录|登录验证|验证码|安全验证|sign in|log in)(?:\s*[-_|].*)?",
@@ -1131,6 +1156,10 @@ def diagnose(exc, error):
         return "limit", "request_limit"
     if isinstance(exc, SiteLimit):
         return "site", "quota"
+    if isinstance(exc, ApiRetry):
+        return "site", "api_retry"
+    if isinstance(exc, ApiAuth):
+        return "auth", "api_auth"
     if isinstance(exc, InteractionRequired):
         return "auth", "interaction"
     if isinstance(exc, ChapterUnavailable):
@@ -1222,7 +1251,11 @@ def branch(source, key, read, mode, opts, repair, changes, patch, *, skip_book=N
             error = error.replace("需客户端接口 ", "本步缺少接口 ").replace(
                 "需客户端脚本环境、登录或外部脚本", "规则引用外部脚本或受限系统接口"
             )
-        if isinstance(exc, PublicAddressUnavailable):
+        if isinstance(exc, ApiRetry):
+            tag = "接口暂未返回数据"
+        elif isinstance(exc, ApiAuth):
+            tag = "接口鉴权未通过"
+        elif isinstance(exc, PublicAddressUnavailable):
             tag = "域名解析"
         fault, reason = diagnose(exc, error)
         if fault != "rule" and "失效" in tag and session.independent:

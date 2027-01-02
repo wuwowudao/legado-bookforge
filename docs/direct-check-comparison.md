@@ -11,6 +11,19 @@
 | [Legado NG](https://github.com/joestar817/legado_NG/commit/18f1160bb27a97de246f58b9737a54ac39a57f9e) · [GPL-3.0](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/LICENSE) | [规则解析与请求构建分开](https://github.com/joestar817/legado_NG/tree/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/model/analyzeRule)，规则可以读写变量。[依赖](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/gradle/libs.versions.toml)包括 OkHttp、Jsoup 和 JsonPath。 | 上游曾[修复书源 Cookie 和缓存隔离](https://github.com/joestar817/legado_NG/commit/2b5e982dc29224f8aa1ebe0e96ff1af9629358dc)。工坊沿用单次检验的变量作用域，保留必要的赋值规则，不共享登录状态。 |
 | [Mihon](https://github.com/mihonapp/mihon/commit/762f71d4db313f3cf461ce14d59b2bf4d3f93252) · [Apache-2.0](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/LICENSE) | [HttpSource](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/source-api/src/main/kotlin/eu/kanade/tachiyomi/source/online/HttpSource.kt) 分别构造排行、搜索、详情、目录请求。[依赖](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/gradle/libs.versions.toml)包括 OkHttp 和 Jsoup。 | [问题 3177](https://github.com/mihonapp/mihon/issues/3177) 讨论 WebView 与普通请求的请求头差异。工坊分别验证完整界面与原生直检交给引擎的字段，静态请求头由已有解析器筛选。 |
 
+## v0.7.12 → v0.7.13
+
+核对了上表两个项目的最近提交与许可证。[Legado NG 的 AnalyzeUrl](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeUrl.kt) 将代理、DNS 和超时选项传给网络层。[Mihon 的 NetworkHelper](https://github.com/mihonapp/mihon/blob/465689475788040c22005ea8711081c732849526/core/common/src/main/kotlin/eu/kanade/tachiyomi/network/NetworkHelper.kt) 用 OkHttp 分别控制连接、读取和整次调用的时间，并按用户设置选择 DNS 服务。工坊沿用现有 Android 网络接口和 urllib3，保留单源总时限及用户选择的代理。未复制上游代码或增加依赖。
+
+| 旧版症状 | 本次处理 | 回归验证 |
+| --- | --- | --- |
+| 开启备用 DNS 后，系统代理原本能解析的域名在发出请求前被拦住 | 系统只给出代理虚拟地址、其他解析无结果时，允许原系统 HTTP 代理按域名连接 | 模拟双栈代理占位地址、无解析结果和内网混合结果，确认不会直连或误报 DNS 恢复 |
+| 系统和手机重查给出多个失效地址，第四次连接后仍未试到第二台备用服务器 | 直连 GET 连接失败后按协议和剩余时间排序，给不同来源的地址留出机会 | 模拟仅第二台备用服务器能恢复、双栈优先、短时限和禁止重发的情形 |
+| HTTP 200 明确提示稍后重试，却显示空列表并换词 | 在执行规则前识别完整的暂时失败响应 | 记录接口提示，保留原规则，不自动重试 |
+| HTTP 200 明确拒绝鉴权，却显示空列表或脚本兼容错误 | 区分鉴权失败和普通空结果，匿名请求说明未发送签名 | 验证业务状态与完整提示同时匹配，包含有效列表、嵌套提示或任意附加文字时不触发 |
+
+运行 `python -m unittest test_api_notices test_phone_network test_report55` 复查这些情形。网络测试使用合成地址和响应，未调用第三方代理。
+
 ## v0.7.11 → v0.7.12
 
 参考上表两个仍在维护的项目。Legado NG 的 [CacheManager](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/help/CacheManager.kt) 提供按键读写和删除内存字符串的接口。工坊用已有的限量变量保存临时数据，未命中时返回 `null`。参考 Mihon 将不同入口分开构造请求的做法，菜单生成和单个分类的请求分两步检验。没有引入外部实现或依赖。

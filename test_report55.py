@@ -78,6 +78,27 @@ class DirectRegression(unittest.TestCase):
             self.assertEqual(call.kwargs["headers"]["Host"], urlsplit(HOME).netloc)
             self.assertEqual(reader.addresses.events[-1]["family"], "proxy")
 
+    def test_empty_resolvers_send_one_request_to_proxy_by_hostname(self):
+        with (
+            patch("fetch._phone_proxy", return_value="http://127.0.0.1:8123"),
+            patch("fetch.sys.getandroidapilevel", create=True, return_value=35),
+            patch("fetch._system_ips", return_value=("198.18.0.1",)),
+            patch("fetch._phone_addresses", return_value=()),
+            patch("fetch._phone_primary_dns", return_value=()),
+            patch("fetch._query_public_dns", return_value=()),
+            patch("fetch.urllib3.ProxyManager") as manager,
+            patch("fetch.urllib3.HTTPSConnectionPool") as direct,
+        ):
+            manager.return_value.request.return_value = response("<div>春天</div>")
+            reader = Reader()
+            reader.public_dns = True
+            self.assertEqual(reader(HOME)[1].text, "春天")
+            direct.assert_not_called()
+            self.assertNotIn("server_hostname", manager.call_args.kwargs)
+            manager.return_value.request.assert_called_once()
+            self.assertEqual(manager.return_value.request.call_args.args[:2], ("GET", HOME))
+            self.assertFalse(reader.addresses.recovery)
+
     def test_fake_ip_proxy_does_not_reuse_credentials_or_private_ranges(self):
         for address in ("100.64.0.8", "10.0.0.8"):
             with self.subTest(address=address), \
