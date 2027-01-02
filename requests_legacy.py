@@ -412,6 +412,43 @@ def lookup_link(url):
     return target._replace(query=query.rstrip("&")).geturl()
 
 
+def _public_menu_body(target, base, options):
+    """Rebuild two anonymous first-page queries. Never forward signatures."""
+    if (target[:2] != urlsplit(base)[:2] or target.query or target.fragment
+            or target.path not in ("/Book/RankingList", "/glory/free/1166")):
+        return None
+    data = options.get("body")
+    if not isinstance(data, str) or len(data) > 512:
+        return None
+    try:
+        fields = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(fields, dict):
+        return None
+    if target.path == "/Book/RankingList" and options.keys() == {"method", "body"}:
+        number, version, digest = (fields.get(k) for k in ("ranking_id", "ver", "md5"))
+        if (type(number) is not int or not 1 <= number <= 9999 or not isinstance(version, str)
+                or not re.fullmatch(r"[0-9]\.[0-9]\.[0-9]", version)
+                or not isinstance(digest, str) or not re.fullmatch(r"[a-zA-Z0-9+/=_-]{24}", digest)):
+            return None
+        body = {"ranking_id": number, "start": 0, "limit": 20, "ver": version}
+        expected = {**body, "md5": digest}
+    elif (target.path == "/glory/free/1166" and target.scheme == "https"
+          and options.keys() == {"method", "body", "headers"}):
+        supplied = options["headers"]
+        cid = fields.get("cid")
+        if (not isinstance(supplied, dict) or supplied.keys() != {"sign"}
+                or not isinstance(supplied["sign"], str) or type(cid) is not int or not 1 <= cid <= 9999):
+            return None
+        body = expected = {"flag": 1, "size": 15, "index": 1, "sort": 1, "tid": "", "status": "", "cid": cid}
+    else:
+        return None
+    if data != json.dumps(expected, separators=(",", ":")):
+        return None
+    return body
+
+
 def _public_discovery_form(url, base, data):
     """Return a checked, data-only form for a known same-origin listing."""
     if not isinstance(data, str) or not data:
@@ -878,6 +915,10 @@ def make_request(raw, mode, *, declared=False):
             if (direct_entry and not use_webview and data == "x=1"
                     and h.keys() <= {"Content-Type"} and _public_query_form(url, base, mode, key)):
                 feature("从网址核对搜索词" if mode == "搜索" else "公开排行首页")
+            elif (direct_entry and mode == "发现" and not h and "#" not in literal_address
+                  and (menu := _public_menu_body(target, base, opts)) is not None):
+                data = menu
+                feature("匿名分类查询")
             elif (plain_form and mode == "发现"
                   and _public_rank_form(url, base, data, ctx.env.get("page"))):
                 feature("公开排行首页")

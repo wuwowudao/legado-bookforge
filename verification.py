@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import time
 from copy import deepcopy
 from dataclasses import replace
@@ -136,8 +137,36 @@ def book_kind(source):
     return kind
 
 
+_MENU_HELPER = "eval(String(source.bookSourceComment))"
+_MENU_TEMPLATE = re.compile(
+    r"(?P<prefix>(?<!\\)`@js:[^`\\]*?)" + re.escape(_MENU_HELPER) + r"(?P<end>\s*;?\s*`)"
+)
+
+
+def _render_menu(raw):
+    """Defer a trailing helper reference in a nested @js: menu entry.
+
+    The outer script should construct a string. The selected entry still
+    goes through the usual script checks, including the single-use limit.
+    """
+    scope = current.get()
+    if (not scope or not scope.independent or not scope.local_helper
+            or not raw.lower().startswith(("@js:", "<js>")) or _MENU_HELPER not in raw):
+        return script_value(raw, "/dynamic")
+    marker = "__menu_" + secrets.token_hex(12)
+
+    def defer(match):
+        prefix = match["prefix"]
+        if _MENU_HELPER in prefix:
+            raise Unsupported("书源内置函数重复引用")
+        return prefix + marker + match["end"]
+
+    staged = _MENU_TEMPLATE.sub(defer, raw)
+    return script_value(staged, "/dynamic").replace(marker, _MENU_HELPER)
+
+
 def explore_url(raw):
-    raw = script_value(raw, "/dynamic")
+    raw = _render_menu(raw)
     if raw.startswith("["):
         try:
             entries = decode_rules(raw, 14)

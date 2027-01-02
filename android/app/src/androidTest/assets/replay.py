@@ -539,3 +539,51 @@ try:
     assert make_request(menu, "发现", declared=True).body == b"id=7&page=1&pagesize=10"
 finally:
     current.reset(token)
+
+# Build the menu first. Only the chosen entry can expand a local helper.
+from verification import explore_url
+
+token = current.set(Session(home, "", False, independent=True, mode="发现"))
+try:
+    current.get().local_helper = 'cache.putMemory("id",id); `/books/${id}`;'
+    current.get().js_lib = 'function probe() {return java.head("https://books.example.org/")}'
+    entry = explore_url("""@js:JSON.stringify([41,42].map(id => ({
+        url: `@js:const id=${id};eval(String(source.bookSourceComment));`
+    })))""")
+    assert calculate('cache.getFromMemory("id") === null')
+    assert make_request(entry, "发现", declared=True) == home + "books/41"
+    assert calculate('cache.getFromMemory("id")') == "41"
+    try:
+        calculate("try {probe()} catch(e) {}; 1")
+    except Unsupported as exc:
+        assert "受限系统接口" in str(exc)
+    else:
+        raise AssertionError("unsupported system call did not stop the check")
+finally:
+    current.reset(token)
+
+# Public book data does not need a serialized login hook.
+token = current.set(Session(home, "", False, independent=True, mode="搜索"))
+try:
+    current.get().js_lib = """
+        function setDefaultSettings(){return {}}
+        function urlNovelDetail(id){return '/details/'+id}
+        function urlNovelUrl(id){return '/book/'+id}
+        function urlNovelChapterInfo(id){return '/toc/'+id}
+        function urlNovelChapterDetail(id,n){return '/api/'+id+'/'+n}
+        function urlNovelChapterUrl(id,n){return '/chapter/'+id+'/'+n}
+        function isFunctionString(v){return false}
+    """
+    values = calculate("""
+        var util = objParse(String(java.get("util")))
+        function objParse(input) {
+            return JSON.parse(input, (k,v) => {
+                if (isFunctionString(v)) {return eval(`(${v})`)}
+                return v
+            })
+        }
+        util.formatNovels(util.handNovels(util.getNovels()))
+    """, '{"code":200,"count":1,"data":[{"id":9,"name":" 春天 "}]}')
+    assert values[0]["title"] == "春天" and values[0]["detailedUrl"] == "/details/9"
+finally:
+    current.reset(token)

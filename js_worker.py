@@ -310,6 +310,53 @@ RUNTIME = r"""
       };
       // An inert argument list is allowed. Page text is never used as code.
       const invalidData = () => call("invalidData", "");
+      // Only project the fields consumed by the direct checker. Keep page
+      // text as data, and pass numeric identifiers to declared URL builders.
+      const __bfNovelTools = (text, detail, webpage, defaults, chapterPage, chapterData) => {
+        const unpack = raw => {
+          const response = typeof raw === "string" ? JSON.parse(raw) : raw;
+          if (response?.code !== 200 || response.data == null) return invalidData();
+          return response;
+        };
+        return {
+          settings: defaults(), environment: {},
+          getNovels() {
+            const {count, data} = unpack(text);
+            if (!Array.isArray(data) || !Number.isInteger(count) || count < data.length)
+              return invalidData();
+            return data;
+          },
+          handNovels(rows) {
+            return rows.map(row => {
+              if (typeof row?.name !== "string" || !/^[0-9]{1,18}$/.test(String(row.id))
+                  || !(typeof row.id === "string" || Number.isSafeInteger(row.id)))
+                return invalidData();
+              const url = row.latest_chapters === undefined ? detail : webpage;
+              return {...row, title:row.name.trim(), detailedUrl:url(row.id)};
+            });
+          },
+          formatNovels: rows => rows,
+          getNovelRes(raw, type) {
+            // The declared public page and API must identify the same
+            // chapter. Use the normal GET bridge with its host checks.
+            if (type === "content" && typeof raw === "string" && /^\s*</.test(raw)) {
+              const url = env.baseUrl;
+              const m = /^https:\/\/[a-zA-Z0-9.-]+\/zh\/novel\/(\d{1,18})\/chapter\/(\d{1,18})$/.exec(url);
+              if (!m || chapterPage(m[1],m[2]) !== url) return invalidData();
+              const api = chapterData(m[1],m[2]);
+              if (typeof api !== "string" || !/^https:\/\/[a-zA-Z0-9.-]+\/api\/zh\/novel\/\d+\/chapter\/\d+$/.test(api)
+                  || !api.endsWith("/novel/" + m[1] + "/chapter/" + m[2])
+                  || api !== detail(m[1]) + "/chapter/" + m[2]) return invalidData();
+              raw = request(api);
+            }
+            const {data} = unpack(raw);
+            if (type === "catalog" ? Array.isArray(data) :
+                (type === "detail" || type === "content") && typeof data === "object" && !Array.isArray(data))
+              return data;
+            return invalidData();
+          },
+        };
+      };
       const __bfSearchContent = text => {
         const match = /^\s*search\s*\(([\s\S]*)\)\s*;?\s*$/.exec(String(text));
         if (!match) return invalidData();
@@ -587,15 +634,20 @@ RUNTIME = r"""
         return values;
       }
       Object.assign(globalThis, env, {
+        __bfNovelTools,
         __bfData, __bfSearchContent, __bfAppendCategory, __bfOrder, __bfFields, CryptoJS, __bfLegacy,
         __bfLength: value => typeof value === "string" || value instanceof String
           ? value.length : value.length(),
+        __bfUnavailable: () => call("unavailable", ""),
         __bfRejectHeaderWrite: () => call("headerWrite", ""),
         __bfLiteral: text=>call("literal", String(text)),
         result: host.row ? el(host.row) : input, source, src: env.src || input, java, cookie,
         // The file cache lives only in the bounded variables for this entry.
         // No file paths or persistent storage are exposed to scripts.
         cache: {get, put,
+          getFromMemory: key => Object.hasOwn(vars, "memory:" + key) ? get("memory:" + key) : null,
+          putMemory: (key, value) => { put("memory:" + key, value); },
+          deleteMemory: key => { delete vars["memory:" + key]; },
           getFile: key => Object.hasOwn(vars, "file:" + key) ? get("file:" + key) : null,
           putFile: (key, value) => put("file:" + key, value),
         },

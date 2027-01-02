@@ -11,6 +11,20 @@
 | [Legado NG](https://github.com/joestar817/legado_NG/commit/18f1160bb27a97de246f58b9737a54ac39a57f9e) · [GPL-3.0](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/LICENSE) | [规则解析与请求构建分开](https://github.com/joestar817/legado_NG/tree/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/model/analyzeRule)，规则可以读写变量。[依赖](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/gradle/libs.versions.toml)包括 OkHttp、Jsoup 和 JsonPath。 | 上游曾[修复书源 Cookie 和缓存隔离](https://github.com/joestar817/legado_NG/commit/2b5e982dc29224f8aa1ebe0e96ff1af9629358dc)。工坊沿用单次检验的变量作用域，保留必要的赋值规则，不共享登录状态。 |
 | [Mihon](https://github.com/mihonapp/mihon/commit/762f71d4db313f3cf461ce14d59b2bf4d3f93252) · [Apache-2.0](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/LICENSE) | [HttpSource](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/source-api/src/main/kotlin/eu/kanade/tachiyomi/source/online/HttpSource.kt) 分别构造排行、搜索、详情、目录请求。[依赖](https://github.com/mihonapp/mihon/blob/762f71d4db313f3cf461ce14d59b2bf4d3f93252/gradle/libs.versions.toml)包括 OkHttp 和 Jsoup。 | [问题 3177](https://github.com/mihonapp/mihon/issues/3177) 讨论 WebView 与普通请求的请求头差异。工坊分别验证完整界面与原生直检交给引擎的字段，静态请求头由已有解析器筛选。 |
 
+## v0.7.11 → v0.7.12
+
+参考上表两个仍在维护的项目。Legado NG 的 [CacheManager](https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/help/CacheManager.kt) 提供按键读写和删除内存字符串的接口。工坊用已有的限量变量保存临时数据，未命中时返回 `null`。参考 Mihon 将不同入口分开构造请求的做法，菜单生成和单个分类的请求分两步检验。没有引入外部实现或依赖。
+
+| 旧版症状 | 修复 | 回归用例 |
+| --- | --- | --- |
+| 分类菜单含多个模板时提示重复引用，或内置函数中的反引号导致语法错误 | 保留模板末尾的内置函数引用，选出分类后才展开 | 两个分类只执行第一个有效项。实际脚本里重复引用、动态执行网页代码仍会停止 |
+| 分类或排行首页的 POST 无法核对 | 按同源地址、固定路径和首屏参数重建两类匿名请求 | 断言请求中没有签名，拒绝跨站地址、额外字段和异常分页 |
+| 脚本库声明了未调用的设备函数，导致普通查询中断 | 仅对已识别的可选函数推迟检查，跳过指定提示函数中的等待 | 尝试读取设备环境、执行系统请求或休眠仍会停止，即使脚本捕获了错误 |
+| 有效书目 JSON 被报为格式错误 | 当特定书目规则缺少客户端工具对象时，按公开数据结构解析，并沿用书源声明的网址构造函数，无需执行登录脚本 | 核对数据类型和书籍编号。章节页面与接口的书号、章节号、接口路径须一致，拒绝未匹配的地址 |
+| 缺少内存缓存，或 JSON 解析器含可选函数还原分支 | 支持临时缓存的写入、读取和删除，普通 JSON 可以解析 | 分入口验证缓存不共享。真正进入动态代码分支立即停止 |
+
+运行 `python -m unittest test_discovery_templates test_optional_helpers` 可复测以上情形。安卓回放还会用打包后的引擎验证菜单选择、缓存和受限调用。请求到达模拟网络只说明检验器可以构造请求，实际网站返回的内容仍须单独验证。
+
 ## v0.7.10 → v0.7.11
 
 再次核对了上表项目的维护情况和许可证。Legado NG 最近的提交时间为 2026 年 12 月 29 日，Mihon 在 [2027 年 1 月 1 日](https://github.com/mihonapp/mihon/commit/465689475788040c22005ea8711081c732849526) 仍有代码提交。本次延续分步核对请求和隔离书源状态的做法。

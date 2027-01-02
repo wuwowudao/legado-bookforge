@@ -129,7 +129,51 @@ def _adapt_call(match):
     return match[0]
 
 
-def adapt_script(script):
+def _optional_library_apis(script):
+    # A read-only path may share a library with device-only functions.
+    # Keep their definitions inert. An actual call stops the host even when
+    # the script catches an exception. Never pass device or source metadata.
+    script = re.sub(
+        r"(\bfunction\s+sleepToast\(text,\s*seconds\)\s*\{\s*let\s+\{java\}\s*=\s*this\s+"
+        r"java\.log\(text\)\s+java\.longToast\(text\)\s+"
+        r"if\s*\(seconds\s*===\s*undefined\)\s*\{\s*seconds\s*=\s*0\.01\s*\}\s*)"
+        r"this\.sleep\(seconds\)(?=\s*\})",
+        r"\1", script,
+    )
+    script = re.sub(
+        r"\b(?:Packages\.java\.lang\.Thread\.sleep\(1000\*seconds\)|"
+        r"source\.(?:bookSourceComment|lastUpdateTime)\b)",
+        "__bfUnavailable()", script,
+    )
+    return re.sub(r"\bjava\.(?:getWebViewUA|head)\(", "__bfUnavailable()(", script)
+
+
+_NOVEL_TOOLS = re.compile(
+    r"""^(\s*var\s+util\s*=\s*)objParse\(String\(java\.get\(["']util["']\)\)\)"""
+)
+_NOVEL_BUILDERS = ("urlNovelUrl", "urlNovelDetail", "urlNovelChapterInfo",
+                   "urlNovelChapterDetail", "urlNovelChapterUrl", "setDefaultSettings")
+
+
+def _novel_tools(script):
+    # Some clients serialize utilities in a post-response login hook. No
+    # login hook or serialized JavaScript is run here. Recognize only the
+    # public JSON schema with the library's own request builders.
+    ctx = current.get()
+    if (not ctx or not ctx.independent or "util" in ctx.variables
+            or not _NOVEL_TOOLS.match(script)
+            or not ("util.getNovels()" in script or "util.getNovelRes(result," in script)
+            or not all(re.search(r"\bfunction\s+" + name + r"\s*\(", ctx.js_lib)
+                       for name in _NOVEL_BUILDERS)):
+        return script
+    feature("公开书目数据解析")
+    return _NOVEL_TOOLS.sub(
+        r"\1__bfNovelTools(result, urlNovelDetail, urlNovelUrl, setDefaultSettings, "
+        r"urlNovelChapterUrl, urlNovelChapterDetail)", script
+    )
+
+
+def adapt_script(script, *, library=False):
     helper_ref = (
         r"\beval\(String\(source\.(?:getSource\u200b?\(\)\.)?bookSourceComment\)\)"
     )
@@ -142,6 +186,8 @@ def adapt_script(script):
             script = re.sub(
                 helper_ref, lambda _: "\n" + scope.local_helper + "\n", script
             )
+    if library:
+        script = _optional_library_apis(script)
     if ".length()" in script or ("=>" in script and (".map(" in script or ".forEach(" in script)):
         script = _LEGACY_CALL.sub(_adapt_call, script)
     if "new JavaImporter" in script:
@@ -190,6 +236,14 @@ def adapt_script(script):
         )
     if "eval" not in script:
         return script
+    if not library and "objParse" in script:
+        script = _novel_tools(script)
+    # A JSON reviver may branch for serialized functions. Ordinary values
+    # are still data. If the code branch is taken, stop before evaluation.
+    script = re.sub(
+        r"(\bif\s*\(isFunctionString\(v\)\)\s*\{\s*return\s+)eval\(`\(\$\{v\}\)`\)",
+        r"\1__bfUnavailable()", script,
+    )
     script = script.replace('eval("(" + b[1] + ")")', "__bfLiteral(b[1])")
     script = script.replace("eval(getHeaders(source))", "__bfLiteral(source.header)")
     script = script.replace(
@@ -237,7 +291,7 @@ def adapt_script(script):
 def check_script(script, *, library=False):
     if not script.strip() or len(script) > (300000 if library else 48000):
         raise Unsupported("脚本为空或过长")
-    script = adapt_script(script)
+    script = adapt_script(script, library=library)
     if len(script) > (300000 if library else 48000):
         raise Unsupported("脚本展开后过长")
     if "source.loginUrl" in script and "eval" in script:
@@ -310,7 +364,7 @@ def check_script(script, *, library=False):
             "getCookie",
             "digestHex",
         },
-        "cache": {"get", "put", "getFile", "putFile"},
+        "cache": {"get", "put", "getFile", "putFile", "getFromMemory", "putMemory", "deleteMemory"},
         "cookie": {
             "getCookie",
             "setCookie",
@@ -925,6 +979,8 @@ def _host_value(ctx, request, root):
 
         feature("数据转换")
         return transform(payload)
+    if kind == "unavailable":
+        raise Unsupported("当前规则实际调用了受限系统接口或动态脚本")
     if kind == "headerWrite":
         raise Unsupported("检验期间不能写入登录请求头")
     if kind == "invalidData":
@@ -1089,7 +1145,7 @@ def calculate(script, result="", *, root=None, rows=None, search_entry=False):
     if ctx.js_lib:
         check_script(ctx.js_lib, library=True)
         feature("脚本库")
-    body = (adapt_script(ctx.js_lib) + "\n;\n" + script) if ctx.js_lib else script
+    body = (adapt_script(ctx.js_lib, library=True) + "\n;\n" + script) if ctx.js_lib else script
     # The worker replays the same snippet on a host call. Time and randomness
     # must stay stable across these passes or the next request never matches.
     host = {"clock": time.time_ns() // 1_000_000, "seed": secrets.randbits(32)}
